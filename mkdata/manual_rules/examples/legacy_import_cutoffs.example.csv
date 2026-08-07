@@ -1,0 +1,2 @@
+location_id,transition_start,reason
+EXAMPLE_LOCATION_1,2020-01-01,Synthetic example of a legacy-import transition.

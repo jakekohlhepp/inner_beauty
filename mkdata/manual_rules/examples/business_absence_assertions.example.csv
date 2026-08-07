@@ -1,0 +1,2 @@
+business_id,expected_rows,reason
+EXAMPLE_BUSINESS_2,0,Synthetic example of an expected-absence assertion.

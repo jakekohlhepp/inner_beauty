@@ -1,0 +1,37 @@
+\begin{threeparttable}
+
+\centering
+\begin{tabular}[t]{ccccccccccc}
+\toprule
+\multicolumn{1}{c}{ } & \multicolumn{5}{c}{Willingness-to-pay (USD)} & \multicolumn{5}{c}{Pct. Share (pooled)} \\
+\cmidrule(l{3pt}r{3pt}){2-6} \cmidrule(l{3pt}r{3pt}){7-11}
+Worker Skill Set & Haircut & Color & Style & Admin & Nail & Haircut & Color & Style & Admin & Nail\\
+\midrule
+\addlinespace[0.3em]
+\multicolumn{11}{l}{\textbf{Cook}}\\
+\hspace{1em}1 & 0.70 & 2.19 & 0.00 & 1.69 & 1.27 & 3.44 & 10.77 & 0.00 & 8.31 & 6.22\\
+\hspace{1em}2 & 2.11 & 5.63 & 1.11 & 1.88 & 4.22 & 10.39 & 27.67 & 5.46 & 9.24 & 20.73\\
+\hspace{1em}3 & 0.00 & 0.00 & 3.41 & 1.72 & 0.81 & 0.00 & 0.00 & 16.76 & 8.46 & 3.99\\
+\hspace{1em}4 & 0.14 & 1.43 & 1.09 & 2.15 & 0.00 & 0.68 & 7.02 & 5.33 & 10.56 & 0.00\\
+\hspace{1em}5 & 2.08 & 0.15 & 1.16 & 0.00 & 0.58 & 10.22 & 0.75 & 5.69 & 0.00 & 2.83\\
+\addlinespace[0.3em]
+\multicolumn{11}{l}{\textbf{New York}}\\
+\hspace{1em}1 & 0.42 & 1.79 & 0.67 & 0.82 & 0.09 & 1.44 & 6.09 & 2.28 & 2.79 & 0.30\\
+\hspace{1em}2 & 1.01 & 0.00 & 1.12 & 0.99 & 0.16 & 3.44 & 0.00 & 3.82 & 3.35 & 0.55\\
+\hspace{1em}3 & 1.68 & 1.38 & 0.00 & 1.90 & 0.35 & 5.72 & 4.70 & 0.00 & 6.45 & 1.21\\
+\hspace{1em}4 & 0.52 & 1.07 & 0.83 & 0.00 & 0.41 & 1.77 & 3.64 & 2.82 & 0.00 & 1.40\\
+\hspace{1em}5 & 0.00 & 1.93 & 0.72 & 1.16 & 0.00 & 0.00 & 6.56 & 2.46 & 3.95 & 0.00\\
+\addlinespace[0.3em]
+\multicolumn{11}{l}{\textbf{Los Angeles}}\\
+\hspace{1em}1 & 1.59 & 1.77 & 0.36 & 0.10 & 0.07 & 4.36 & 4.84 & 0.98 & 0.27 & 0.20\\
+\hspace{1em}2 & 0.14 & 3.73 & 0.00 & 0.00 & 0.00 & 0.38 & 10.22 & 0.00 & 0.00 & 0.00\\
+\hspace{1em}3 & 0.00 & 2.66 & 0.73 & 0.01 & 0.37 & 0.00 & 7.29 & 1.99 & 0.02 & 1.02\\
+\hspace{1em}4 & 1.46 & 2.31 & 0.51 & 0.07 & 0.19 & 3.98 & 6.31 & 1.41 & 0.20 & 0.51\\
+\hspace{1em}5 & 4.57 & 0.00 & 0.34 & 0.14 & 0.30 & 12.51 & 0.00 & 0.93 & 0.37 & 0.83\\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[para,flushleft]
+\footnotesize
+\item[] \textit{Notes:} Each cell is the parameter for worker $w$ at task $t$ minus the parameter for the worst worker at that same task \emph{within the county}, so the worst worker reads 0 and all others are gains relative to that county-specific baseline. Both blocks price the same experiment --- reassigning 1\% of task $t$'s own mass from the worst worker to worker $w$ at the mean firm --- and differ only in units. \textit{Willingness-to-pay (USD)}: cell $= (\theta[w,t] - \theta_{\min,t})\,/\,|\rho_c| \cdot \bar L_c \cdot 0.01\,\bar\alpha_{c,t}$, where $\theta[w,t]$ is the estimated skill parameter, $\theta_{\min,t}$ is the worst worker's value in column $t$, $|\rho_c|$ is the negative-utility coefficient on price, $\bar L_c$ is the unweighted mean of hours of labor per customer over firm-quarters in county $c$, and $\bar\alpha_{c,t}$ is the mean share of task $t$ in the firm's appointment mix. Reads as the consumer WTP per customer (USD) at a mean-labor firm in county $c$. \textit{Pct.\ Share (pooled)}: the same recentered $\theta$ gain multiplied by $\bar L_c\,(1-\bar s_c)\,\bar\alpha_{c,t}$, where each $\bar{\cdot}$ is the unweighted mean over firm-quarters in county $c$ ($\bar L_c$ in hours/customer, $\bar s_c$ the within-subdivision market share, $\bar\alpha_{c,t}$ the share of task $t$ in the firm's appointment mix). A cell value $\approx$ the percent change in the mean firm's market share (i.e., $\Delta s_j / s_j \cdot 100$, not $\Delta s_j \cdot 100$); the $0.01$ of the reassignment cancels against the $\times 100$ that converts to percent.
+\end{tablenotes}
+\end{threeparttable}

@@ -1,0 +1,2 @@
+business_id,min_price,divisor,reason
+EXAMPLE_BUSINESS_1,1000,100,Synthetic example of a unit correction.

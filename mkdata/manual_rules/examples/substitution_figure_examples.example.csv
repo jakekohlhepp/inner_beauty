@@ -1,0 +1,3 @@
+figure_name,location_id,quarter_year,gamma_max,width,height,blank_line
+example_count,EXAMPLE_LOCATION_2,2020.1,800,6,4,FALSE
+example_count_blank,EXAMPLE_LOCATION_2,2020.1,800,6,4,TRUE

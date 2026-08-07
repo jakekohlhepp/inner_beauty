@@ -1,0 +1,151 @@
+# =============================================================================
+# Default-deny for data files (large, generated, or confidential), with an
+# explicit allowlist at the END of this file for the non-confidential
+# replication inputs/outputs. Keep all deny rules ABOVE the allowlist:
+# gitignore is last-match-wins, so a negation must come after every rule
+# that would exclude the same path.
+# =============================================================================
+
+# Data files (large, generated, or confidential)
+*.rds
+*.csv
+*.xlsx
+*.fst
+*.qs
+*.parquet
+mkdata/raw/
+mkdata/private_rules/
+
+# R package management (renv lockfile and activate stub ARE tracked; library is not)
+renv/library/
+renv/staging/
+renv/cellar/
+renv/python/
+renv/sandbox/
+
+# R artifacts
+.Rhistory
+.RData
+.Rproj.user
+*.Rproj
+
+# Logs (generated at runtime)
+logs/
+
+# Results (generated at runtime). Contents are denied here; canonical
+# aggregate anchors are re-included in the allowlist below.
+results/**
+
+# Legacy output mirror (duplicates of results/out written for the old
+# manuscript paths; local-only, not published)
+analysis_final/out/
+
+# PDFs (paper drafts, slides)
+*.pdf
+
+# Temporary / scratch files
+tmp_*
+temp_*
+nul
+*.tmp
+
+# Smoke / exploratory scripts (local-only, not for shared repo)
+# Convention codified in walled_estimate_dynamic_labor/portable_skills/02_project_structure.md.
+# Promote by renaming to tests/test_*.R or a numbered analysis script.
+# Any file with "smoke" anywhere in the name is local-only.
+*smoke*
+
+# Slurm submit scripts (local-only). Use sbatch --wrap or a generic helper
+# instead of one .sl per R script.
+*.sl
+
+# IDE
+.vscode/
+.idea/
+
+# Claude Code project settings and skills (local-only; never publish local
+# JSON settings or agent notes to the shared repo)
+.claude/
+
+# Retired bootstrap-SE code and notes (local-only reference)
+legacy/
+
+# Dated session logs and superseded review notes (local-only reference)
+docs/historical/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Machine-specific environment (contains local data paths).
+# .Rprofile IS tracked: it is the generic renv activation stub.
+.Renviron
+.Renviron.R
+
+# Local-only scratch / notes (not for public repo)
+portable_skills/
+
+# Local archive of superseded scripts (not for public repo)
+archive/
+
+# =============================================================================
+# ALLOWLIST — non-confidential replication data only. Per the data-sensitivity
+# audit (2026-07-01): mkdata/data 01_* staff/firm panels, 04_estimation_sample,
+# classified_descriptions, and the firm-quarter result panels (02_stylized,
+# 09_withgammas, 12_data_for_counterfactuals) are derived confidential
+# microdata and MUST stay untracked; everything re-included below is either
+# public-source-derived or aggregate parameters/outputs.
+# =============================================================================
+
+# Synthetic schemas for confidential source-specific rule manifests.
+!mkdata/manual_rules/examples/
+!mkdata/manual_rules/examples/*.example.csv
+
+# Public-source-derived prep outputs + aggregate estimation inputs
+!mkdata/data/seeit_bb.rds
+!mkdata/data/01_keytask.rds
+!mkdata/data/cex_outside.rds
+!mkdata/data/county_census_pop.rds
+!mkdata/data/county_msa_xwalk.rds
+!mkdata/data/ppi.rds
+!mkdata/data/qcew_county.rds
+!mkdata/data/minwage.xlsx
+
+# Canonical estimation anchors (aggregate parameters/diagnostics only)
+!results/data/
+!results/data/06_parameters.rds
+!results/data/06_structural_bound_diagnostics.rds
+!results/data/counterfactuals/
+!results/data/counterfactuals/13_warm_start_wages.rds
+!results/data/counterfactuals/14_warm_start_wages_diffusion.rds
+!results/data/counterfactuals/15_warm_start_wages_salestax.rds
+!results/data/counterfactuals/16_warm_start_wages_immigration.rds
+!results/data/counterfactuals/17_warm_start_wages_merger.rds
+
+# Paper outputs — curated allowlist (2026-07-24): only the display-estimate,
+# validation, counterfactual-summary, substitution, and skill-unit outputs are
+# published, plus 19's between/within decomposition panels (two per
+# counterfactual). Everything else under results/out — including 08b_/12b_
+# monotone-branch outputs, per-scenario 19 panels, and any smoke_* artifacts —
+# stays local-only.
+!results/out/
+!results/out/tables/
+!results/out/tables/08_*.tex
+!results/out/tables/12_*.tex
+!results/out/tables/18_*.tex
+!results/out/tables/20_*.tex
+!results/out/tables/21_*.tex
+!results/out/tables/22_*.tex
+!results/out/figures/
+!results/out/figures/08_*.png
+!results/out/figures/12_*.png
+!results/out/figures/18_*.png
+!results/out/figures/20_*.png
+!results/out/figures/21_*.png
+!results/out/figures/22_*.png
+!results/out/figures/19_immigration_between_contrib.png
+!results/out/figures/19_immigration_within_firm.png
+!results/out/figures/19_merger_between_contrib.png
+!results/out/figures/19_merger_within_firm.png
+!results/out/figures/19_salestax_between_contrib.png
+!results/out/figures/19_salestax_within_firm.png

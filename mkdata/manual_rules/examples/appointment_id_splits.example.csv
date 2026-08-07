@@ -1,0 +1,2 @@
+app_id,new_app_id,reason
+EXAMPLE_APPOINTMENT_1,EXAMPLE_APPOINTMENT_1_SPLIT,Synthetic example of an identifier split across dates.
