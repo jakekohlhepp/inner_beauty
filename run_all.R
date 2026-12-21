@@ -852,7 +852,7 @@ if (!exists("RUN_WAGE_IDENTIFICATION") || isTRUE(RUN_WAGE_IDENTIFICATION)) {
 #' STEP 6: Standard errors -- analytical first-stage 2SLS + Murphy-Topel
 #'         structural sandwich (07_vcov.R)
 #' -----------------------------------------------------------------------------
-#' Replaces the retired Petrin-Train bootstrap (07_bootstrap.R, now in legacy/).
+#' Replaces the retired Petrin-Train bootstrap, which is not included.
 #' 07_vcov.R produces both the analytical clustered 2SLS demand vcov and the
 #' two-step Murphy-Topel structural vcov; see docs/murphy_topel_standard_errors.md.
 
@@ -876,22 +876,23 @@ if (RUN_VCOV) {
 #' -----------------------------------------------------------------------------
 
 if (RUN_DISPLAY_ESTIMATES) {
+  display_inputs <- c("mkdata/data/01_keytask.rds",
+                      "mkdata/data/04_estimation_sample.rds",
+                      "results/data/06_parameters.rds")
+  if (identical(CONFIG$structural_se_source, "murphy_topel")) {
+    display_inputs <- c(display_inputs, "results/data/07_murphy_topel_vcov.rds")
+  }
   run_pipeline_step(
     step_label = "STEP 7",
     script_name = "08_display_estimates.R",
-    deps = c("config.R", "preamble.R",
-             "mkdata/data/01_keytask.rds",
-             "mkdata/data/04_estimation_sample.rds",
-             "results/data/06_parameters.rds"),
+    deps = c("config.R", "preamble.R", display_inputs),
     outputs = c("results/out/tables/08_org_price.tex",
                 "results/out/tables/08_time_effects.tex",
                 "results/out/tables/08_model_fit.tex",
                 "results/out/tables/08_wages_skills_Cook.tex",
                 "results/out/tables/08_wages_skills_NewYork.tex",
                 "results/out/tables/08_wages_skills_LosAngeles.tex"),
-    required_inputs = c("mkdata/data/01_keytask.rds",
-                        "mkdata/data/04_estimation_sample.rds",
-                        "results/data/06_parameters.rds"),
+    required_inputs = display_inputs,
     description = "display estimates"
   )
 }

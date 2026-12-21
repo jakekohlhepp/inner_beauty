@@ -112,6 +112,12 @@ for (i in 1:nrow(full_unsmoothed)){
 ## save out with internals
 saveRDS(full_unsmoothed, file.path('results','data','12_data_for_counterfactuals.rds'))
 
+## JMP_DATA_ONLY=true (parameter-draw driver): stop after the counterfactual
+## input panel; the validation table and figures below are not needed per draw.
+if (tolower(Sys.getenv("JMP_DATA_ONLY", unset = "false")) %in% c("true", "1", "yes")) {
+  quit(save = "no", status = 0)
+}
+
 model_people<-melt(full_unsmoothed,measure.vars=colnames(full_unsmoothed)[grep("^B_[0-9]_[0-9]",colnames(full_unsmoothed))])
 model_people[, type_num:=str_extract(variable,"[0-9]$")]
 model_people[, task_num:=paste0("job_",str_extract(str_replace(variable,"_[0-9]$",""),"[0-9]$"))]

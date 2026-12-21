@@ -1,4 +1,5 @@
-## SMOKE: 1-D slice of the LA reorg labor-clearing residual on log(w_3),
+## SMOKE: 1-D slice of the LA reorg labor-clearing residual on w_3 (in the
+## level-free solver coordinates of counterfactual_wage_coords()),
 ## with w_1, w_2, w_4, w_5 pinned at the canonical reorg anchor.
 ##
 ## Diagnoses whether the worker-3 residual floor (~0.016-0.029) under
@@ -10,7 +11,8 @@
 ##   2. Applies the scenario shock to LA's working_data:
 ##        diffusion: gamma_invert := improve_it(gamma_invert)
 ##        merger:    weight := weight / 2
-##   3. Sweeps log(w_3) on a fine grid around log(anchor_w3) and records the
+##   3. Sweeps w_3 on a fine grid around anchor_w3 (grid in solver-coordinate
+##      units: w_3 = anchor_w3 + grid * scale_3) and records the
 ##      full 5-d clearing residual at each grid point.
 ##   4. Adds a "tight" sweep with innertol=1e-12 and outertol=1e-8 around the
 ##      minimum to test sensitivity to inner-solver precision.
@@ -135,7 +137,11 @@ slice_one <- function(label, scn, default_grid, tight_grid) {
   cat("Scenario: ", label, "\n", sep = "")
   anchor <- read_anchor(scn$wages_path, "reorg")
   cat("Anchor wages: ", paste(sprintf("%.4f", anchor), collapse = ", "), "\n", sep = "")
-  log_w3_anchor <- log(anchor[3])
+  ## Wage levels are not identified, so the sweep is additive in dollars:
+  ## one grid unit moves w_3 by the solver scale of skill set 3.
+  rho_la <- load_counterfactual_context()$rho[LA]
+  w3_scale <- counterfactual_wage_coords(
+    anchor, counterfactual_wage_scale(rho_la), CONFIG)$scale[3]
 
   ## default-tol sweep
   solver_def <- build_solver(scn)
@@ -144,9 +150,9 @@ slice_one <- function(label, scn, default_grid, tight_grid) {
   res_def <- vector("list", length(default_grid))
   for (i in seq_along(default_grid)) {
     w <- anchor
-    w[3] <- exp(log_w3_anchor + default_grid[i])
+    w[3] <- anchor[3] + w3_scale * default_grid[i]
     r <- tryCatch(solver_def(w), error = function(e) rep(NA_real_, n_w))
-    res_def[[i]] <- list(d_logw3 = default_grid[i], w3 = w[3], r = r,
+    res_def[[i]] <- list(d_x3 = default_grid[i], w3 = w[3], r = r,
                          ssq = if (all(is.finite(r))) sum(r^2) else NA_real_,
                          max_abs = if (all(is.finite(r))) max(abs(r)) else NA_real_)
   }
@@ -161,9 +167,9 @@ slice_one <- function(label, scn, default_grid, tight_grid) {
   res_tight <- vector("list", length(tight_grid))
   for (i in seq_along(tight_grid)) {
     w <- anchor
-    w[3] <- exp(log_w3_anchor + tight_grid[i])
+    w[3] <- anchor[3] + w3_scale * tight_grid[i]
     r <- tryCatch(solver_tight(w), error = function(e) rep(NA_real_, n_w))
-    res_tight[[i]] <- list(d_logw3 = tight_grid[i], w3 = w[3], r = r,
+    res_tight[[i]] <- list(d_x3 = tight_grid[i], w3 = w[3], r = r,
                            ssq = if (all(is.finite(r))) sum(r^2) else NA_real_,
                            max_abs = if (all(is.finite(r))) max(abs(r)) else NA_real_)
   }
@@ -172,7 +178,7 @@ slice_one <- function(label, scn, default_grid, tight_grid) {
   to_dt <- function(lst) {
     rbindlist(lapply(lst, function(x) {
       data.table(
-        d_logw3 = x$d_logw3, w3 = x$w3,
+        d_x3 = x$d_x3, w3 = x$w3,
         r1 = x$r[1], r2 = x$r[2], r3 = x$r[3], r4 = x$r[4], r5 = x$r[5],
         ssq = x$ssq, max_abs = x$max_abs
       )
@@ -185,11 +191,11 @@ slice_one <- function(label, scn, default_grid, tight_grid) {
 }
 
 ## ------------------------------------------------------------------ grids
-## Default-tol wide sweep: log-deviation from anchor on log(w_3) from -1.5 to +1.5
-##   (i.e. w_3 in ~22% to ~450% of anchor) at 121 points.
+## Default-tol wide sweep: w_3 from -1.5 to +1.5 solver-coordinate units around
+##   the anchor at 121 points.
 default_grid <- seq(-1.5, 1.5, length.out = 121)
 
-## Tight-tol fine sweep at ±0.05 in log around anchor.
+## Tight-tol fine sweep at ±0.05 solver-coordinate units around anchor.
 tight_grid   <- seq(-0.05, 0.05, length.out = 41)
 
 out <- list()
@@ -202,11 +208,11 @@ for (label in names(out)) {
   cat("\n=== ", label, " summary ===\n", sep = "")
   d <- out[[label]]$default[order(ssq)]
   cat("Default-tol top 5 by SSQ:\n")
-  print(head(d[, .(d_logw3, w3, r1, r2, r3, r4, r5, ssq, max_abs)], 5))
+  print(head(d[, .(d_x3, w3, r1, r2, r3, r4, r5, ssq, max_abs)], 5))
 
   t <- out[[label]]$tight[order(ssq)]
   cat("Tight-tol top 5 by SSQ:\n")
-  print(head(t[, .(d_logw3, w3, r1, r2, r3, r4, r5, ssq, max_abs)], 5))
+  print(head(t[, .(d_x3, w3, r1, r2, r3, r4, r5, ssq, max_abs)], 5))
 
   cat("Default min(max_abs) = ", min(d$max_abs, na.rm = TRUE), "\n", sep = "")
   cat("Tight   min(max_abs) = ", min(t$max_abs, na.rm = TRUE), "\n", sep = "")

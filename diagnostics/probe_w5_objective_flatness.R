@@ -27,11 +27,12 @@ stopifnot(all(is.finite(beta_2_subset)))
 
 la_e5 <- wage_names[grepl("6037", wage_names) & grepl("E_raw_5$", wage_names)]
 stopifnot(length(la_e5) == 1L)
-w1 <- p06$coefficients[p06$parm_name == "avg_labor:factor(county)6037:factor(quarter_year)2021.2"]
+## The base wage level is not estimated; wages are relative to skill set 1.
+w1 <- 0
 est_coef <- beta_2_subset[[la_e5]]
 cat("LA worker-5 wage coef name: ", la_e5, "\n", sep="")
-cat("estimated coef = ", round(est_coef,3), "  (w1 = ", round(w1,3),
-    " => estimated w5 = ", round(w1 + est_coef,3), ")\n", sep="")
+cat("estimated coef = ", round(est_coef,3),
+    "  (w5 relative to skill set 1 = ", round(w1 + est_coef,3), ")\n", sep="")
 
 obj_of <- function(theta) {
   E_mat <- objective_gmm(theta, x = estim_matrix, beta = beta,

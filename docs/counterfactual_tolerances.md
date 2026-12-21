@@ -12,6 +12,8 @@ in `config.R`; environment variables are optional overrides.
 | Environment variable | Default | Role |
 |---|---:|---|
 | `JMP_COUNTERFACTUAL_WAGE_TOL` | `0.01` | labor-clearing acceptance tolerance |
+| `JMP_COUNTERFACTUAL_WAGE_SCALE` | `25` | fallback wage-coordinate unit ($/hour) when 1/\|rho\| is not supplied |
+| `JMP_COUNTERFACTUAL_WAGE_SHOCK` | `1` | dollar wage shock behind the 20 and 21 substitution tables |
 | `JMP_COUNTERFACTUAL_INNERTOL` | `1e-10` | organization fixed-point tolerance |
 | `JMP_COUNTERFACTUAL_FIXEDPOINT_MAX_ITER` | `5000000` | organization fixed-point cap |
 | `JMP_COUNTERFACTUAL_OUTERTOL` | `1e-8` | price best-response tolerance |
@@ -26,11 +28,16 @@ exports.
 
 ## Wage-market solver ladder
 
-`counterfactual_solve_wage_market()` works in positive wage levels and
-evaluates every candidate with explicit residuals:
+`counterfactual_solve_wage_market()` evaluates every candidate with explicit
+residuals. Wages are measured relative to skill set 1 and can be negative, so
+the solvers work in the shift-invariant coordinates of
+`counterfactual_wage_coords()`: `x = (w - ref) / s`, with `ref` the starting
+wage vector and `s_k = (ref_k - min(ref)) + 1/|rho|`. These coordinates are
+unchanged when every wage shifts by a constant, and the scale gives each wage a
+step size comparable to a log transform. The ladder is:
 
 1. Build the primary and structured additional starts.
-2. Run Broyden/dbldog `nleqslv` in log-wage space.
+2. Run Broyden/dbldog `nleqslv` in these coordinates.
 3. If needed, apply homotopy continuation from the starting wage anchor.
 4. Try a BBsolve fallback.
 5. Apply a Broyden polish.

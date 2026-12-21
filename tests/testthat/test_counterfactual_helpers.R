@@ -204,25 +204,87 @@ test_that("counterfactual_labor_gap respects the requested scale", {
                                  "6037-2021.2-5"))
 })
 
-test_that("counterfactual BBsolve wage solver works in log-wage space", {
+## The wage-market solvers work in level-free coordinates (see
+## counterfactual_wage_coords): wages are identified only up to a common
+## additive constant, may be negative, and a uniform shift of the problem must
+## shift the solution one-for-one.
+level_free_gap <- function(target) {
+  force(target)
+  function(wages) atan((wages - target) / 5)
+}
+
+test_that("wage coordinates are an exact, shift-invariant round trip", {
+  ref <- c(-3, 40, 0.5, 12, 250)
+  co <- counterfactual_wage_coords(ref, wage_scale = 20, config = TEST_CONFIG)
+  expect_equal(co$to_x(ref), rep(0, 5))
+  w <- c(-10, 55, 3, 0, 240)
+  expect_equal(co$to_w(co$to_x(w)), w, tolerance = 1e-12)
+  expect_true(all(co$scale > 0))
+  ## shifting reference and wages by the same constant leaves x unchanged
+  co_shift <- counterfactual_wage_coords(ref + 77, wage_scale = 20, config = TEST_CONFIG)
+  expect_equal(co_shift$to_x(w + 77), co$to_x(w), tolerance = 1e-12)
+  expect_equal(co_shift$scale, co$scale, tolerance = 1e-12)
+  ## 1/|rho| is the scale the counterfactual scripts pass
+  expect_equal(counterfactual_wage_scale(-0.04, TEST_CONFIG), 25)
+  expect_true(counterfactual_wage_scale(NULL, TEST_CONFIG) > 0)
+})
+
+test_that("counterfactual BBsolve wage solver handles negative wages and is shift-equivariant", {
   skip_if_not_installed("BB")
 
   cfg <- modifyList(TEST_CONFIG, list(
     n_worker_types = 2,
-    counterfactual_bbsolve_maxit = 200
+    counterfactual_bbsolve_maxit = 500
   ))
-  target_wages <- c(2, 3)
-  wage_gap <- function(wages) log(wages / target_wages)
+  target_wages <- c(-2, 3)
 
   result <- counterfactual_solve_wage_market_bbsolve(
-    wage_gap,
+    level_free_gap(target_wages),
     start = c(1, 1),
     target_tol = 1e-8,
+    wage_scale = 10,
     config = cfg
   )
-
   expect_true(result$converged)
   expect_equal(result$par, target_wages, tolerance = 1e-5)
+
+  ## Same market with every wage (target and start) moved up by 1000: the
+  ## solution moves by exactly 1000 and the residual path is identical.
+  shifted <- counterfactual_solve_wage_market_bbsolve(
+    level_free_gap(target_wages + 1000),
+    start = c(1, 1) + 1000,
+    target_tol = 1e-8,
+    wage_scale = 10,
+    config = cfg
+  )
+  expect_true(shifted$converged)
+  expect_equal(shifted$par - 1000, result$par, tolerance = 1e-9)
+  expect_identical(shifted$method, result$method)
+})
+
+test_that("default wage-market solver handles negative wages and is shift-equivariant", {
+  skip_if_not_installed("nleqslv")
+
+  cfg <- modifyList(TEST_CONFIG, list(
+    n_worker_types = 2,
+    counterfactual_nleqslv_maxit = 200,
+    counterfactual_bbsolve_maxit = 500,
+    counterfactual_broyden_maxit = 200
+  ))
+  target_wages <- c(-40, 7)
+  base <- counterfactual_solve_wage_market(
+    level_free_gap(target_wages), start = c(0, 15),
+    target_tol = 1e-8, wage_scale = 20, config = cfg
+  )
+  expect_true(base$converged)
+  expect_equal(base$par, target_wages, tolerance = 1e-5)
+
+  shifted <- counterfactual_solve_wage_market(
+    level_free_gap(target_wages - 300), start = c(0, 15) - 300,
+    target_tol = 1e-8, wage_scale = 20, config = cfg
+  )
+  expect_true(shifted$converged)
+  expect_equal(shifted$par + 300, base$par, tolerance = 1e-8)
 })
 
 test_that("full wage fallback uses stable seeds without leaking RNG state", {
@@ -232,7 +294,7 @@ test_that("full wage fallback uses stable seeds without leaking RNG state", {
     n_worker_types = 2,
     counterfactual_nleqslv_maxit = 100
   ))
-  wage_gap <- function(wages) log(wages / c(2, 3))
+  wage_gap <- level_free_gap(c(-2, 3))
 
   set.seed(99)
   before <- .Random.seed
@@ -241,15 +303,35 @@ test_that("full wage fallback uses stable seeds without leaking RNG state", {
     start_par = c(1, 1),
     label = "smoke baseline 6037",
     target_tol = 1e-8,
+    wage_scale = 10,
     config = cfg
   )
 
   expect_true(result$converged)
+  expect_equal(result$par, c(-2, 3), tolerance = 1e-5)
   expect_identical(.Random.seed, before)
   expect_false(identical(
     counterfactual_stable_seed("abc"),
     counterfactual_stable_seed("abcd")
   ))
+})
+
+test_that("lowest-wage skill set is found when baseline wages are negative", {
+  iw <- data.table::data.table(
+    county = c("17031", "36061", "6037"), quarter_year = 2021.2,
+    w1 = c(1.2, 5, -1.8), w2 = c(550, -22, 46), w3 = c(285, 71, -0.9),
+    w4 = c(-15.2, -28.6, -1.6), w5 = c(6.4, 1.1, 377)
+  )
+  cfg <- modifyList(TEST_CONFIG, list(
+    counties = c("17031", "36061", "6037"), n_worker_types = 5,
+    counterfactual_focus_quarters = 2021.2
+  ))
+  out <- counterfactual_lowest_wage_types(iw, focus_quarter = 2021.2, config = cfg)
+  expect_equal(unname(out[c("17031", "36061", "6037")]), c(4L, 4L, 1L))
+  ## a uniform shift of every wage cannot change the target skill set
+  iw_shift <- data.table::copy(iw)
+  for (col in paste0("w", 1:5)) data.table::set(iw_shift, j = col, value = iw_shift[[col]] + 69)
+  expect_identical(counterfactual_lowest_wage_types(iw_shift, 2021.2, cfg), out)
 })
 
 test_that("counterfactual runners reference current wage artifact names", {
@@ -535,4 +617,11 @@ test_that("counterfactual_multistarts dedupes and respects the worker-type lengt
                                     additional_starts = list(c(1, 2, 3)),
                                     config = cfg)
   expect_true(all(vapply(bad, length, integer(1)) == 5L))
+
+  # Starts shift one-for-one with the wage normalization and may be negative.
+  shifted <- counterfactual_multistarts(c(10, 20, 30, 40, 50) - 100,
+                                        additional_starts = list(),
+                                        config = cfg)
+  expect_equal(length(shifted), length(starts))
+  expect_equal(lapply(shifted, function(x) x + 100), starts, tolerance = 1e-10)
 })

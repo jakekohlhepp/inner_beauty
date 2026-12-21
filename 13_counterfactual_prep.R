@@ -181,7 +181,10 @@ total_labor_orig <- copy(total_labor)
 
 
 parm_demand<-all_results[demand==TRUE,]$coefficients
-parm_supply<-all_results[demand==FALSE & !str_detect(parm_name, "E_raw_[0-9]$"),]$coefficients
+## The only structural (non-demand) parameters are the wage premiums: the
+## pricing equation is not estimated, so there is no base wage level, cost
+## fixed effect or material-cost parameter to net out below.
+stopifnot(all(str_detect(all_results[demand==FALSE,]$parm_name, "E_raw_[0-9]$")))
 wb_cols <- paste0("wb_", 2:n_worker_types)
 for (idx in 2:n_worker_types){
   raw_col <- paste0("E_raw_", idx)
@@ -192,24 +195,55 @@ for (idx in 2:n_worker_types){
 }
 
 ## get exogenous cost and demand shifters
-## these are everything net of org cost, markups, 
+## these are everything net of org cost, markups,
+if (uniqueN(working_data$quarter_year) > 1L) {
 xnam<-c("factor(county):cust_price","factor(county):factor(quarter_year)",paste0("factor(county):avg_labor:",names(working_data)[grep("^B_raw_[0-9]_", names(working_data))]))
 xnam <- as.formula(paste0("~",paste0(xnam, collapse="+"),"-1"))
 mm_1<-model.matrix(xnam, data=working_data)
 mm_1[,-c(grep(":cust_price$",colnames(mm_1)),grep("B_raw_",colnames(mm_1)))]<-0
 working_data[,qual_exo:=log_rel_mkt- mm_1%*%parm_demand]
+} else {
+  ## Single-quarter panel (JMP_CF_FOCUS_ONLY in 09, parameter-draw driver).
+  ## The county x quarter demand intercepts are zeroed out in the branch above,
+  ## and with one quarter R cannot build that factor's dummies, so the design
+  ## matrix omits the term and the price and skill coefficients are matched to
+  ## its columns by name.
+  b_raw_names <- names(working_data)[grep("^B_raw_[0-9]_", names(working_data))]
+  if (uniqueN(working_data$county) > 1L) {
+  xnam <- c("factor(county):cust_price",
+            paste0("factor(county):avg_labor:", b_raw_names))
+  xnam <- as.formula(paste0("~", paste0(xnam, collapse = "+"), "-1"))
+  mm_1 <- model.matrix(xnam, data = working_data)
+  } else {
+    ## One county (23b county mode): a one-level factor has no contrasts, so
+    ## build the same columns, with model.matrix's names, by hand.
+    cnty_1 <- as.character(working_data$county[1])
+    mm_1 <- cbind(working_data$cust_price,
+                  working_data$avg_labor * as.matrix(working_data[, ..b_raw_names]))
+    colnames(mm_1) <- paste0("factor(county)", cnty_1,
+                             c(":cust_price", paste0(":avg_labor:", b_raw_names)))
+  }
+  demand_names <- all_results[demand == TRUE, ]$parm_name
+  cnty_pat <- paste0("^factor\\(county\\)(", paste(unique(as.character(working_data$county)),
+                                                    collapse = "|"), "):")
+  stopifnot(all(colnames(mm_1) %in% demand_names),
+            setequal(colnames(mm_1),
+                     grep(cnty_pat, grep(":cust_price$|B_raw_", demand_names, value = TRUE),
+                          value = TRUE)))
+  parm_used <- setNames(parm_demand, demand_names)[colnames(mm_1)]
+  working_data[, qual_exo := log_rel_mkt - as.numeric(mm_1 %*% parm_used)]
+}
 working_data[, mean_qual_exo:=sum(qual_exo*(service_mix_id=="11111"))/sum(service_mix_id=="11111"), by=c("county", "quarter_year")]
 
 
-xnam <- as.formula(paste0(
-  "~avg_labor:factor(county):factor(quarter_year)+",
-  "factor(quarter_year):factor(county)+",
-  "factor(quarter_year):(", build_task_mix_sum(CONFIG), ")-1"
-))
-mod_mm_2<-model.matrix(xnam, data=working_data)
-mod_mm_2[,-grep("^avg_labor:",colnames(mod_mm_2))]<-0
+## cost_exo is each firm's marginal cost net of the wage-premium bill and the
+## organization cost: price minus markup minus those two pieces. Wages are
+## measured relative to skill set 1 (premium 0), so the base wage bill
+## (base wage x labor per customer) stays inside cost_exo. Because every firm's
+## labor shares sum to one, that is the same quantity in every counterfactual
+## organization, which is why the base wage level never needs to be known.
 wb_total <- Reduce("+", lapply(wb_cols, function(col) working_data[[col]]))
-working_data[, cost_exo:=cust_price-wb_total-org_cost+mk_piece/market_parms[paste0("factor(county)",county, ":cust_price")] - mod_mm_2%*%parm_supply ]
+working_data[, cost_exo:=cust_price-wb_total-org_cost+mk_piece/market_parms[paste0("factor(county)",county, ":cust_price")] ]
 working_data[, mean_cost_exo:=sum(cost_exo*(service_mix_id=="11111"))/sum(service_mix_id=="11111"), by=c("county", "quarter_year")]
 
 
@@ -217,7 +251,8 @@ working_data[, mean_cost_exo:=sum(cost_exo*(service_mix_id=="11111"))/sum(servic
 ## Model-consistent residual adjustment for the focus quarter. Replaces the
 ## data-anchored qual_exo / cost_exo (built immediately above from B_raw,
 ## E_raw, s_index) with residuals that absorb the gap to model-implied
-## B, E, s solved at the supply-regression "parm wages". The identity
+## B, E, s solved at the "parm wages" (0 for skill set 1, the estimated
+## premium for the others). The identity
 ## (prices/shares fixed) collapses to:
 ##   qual_exo += (q_endog_data - q_endog_model) * avg_labor
 ##   cost_exo += (c_endog_data - c_endog_model) * avg_labor
@@ -235,12 +270,11 @@ new_theta_by_county <- lapply(CONFIG$counties, function(cnty) {
 })
 names(new_theta_by_county) <- CONFIG$counties
 
+## Parameter wages relative to skill set 1: (0, premium_2, ..., premium_K).
+## The same in every quarter, since the premiums are county-level parameters.
 parm_wage_vec <- function(cnty, qy) {
-  w1 <- market_parms[paste0(
-    "avg_labor:factor(county)", cnty, ":factor(quarter_year)", qy
-  )]
   diffs <- market_parms[grep(paste0(cnty, ":avg_labor:E"), names(market_parms))]
-  c(w1, w1 + diffs)
+  unname(c(0, diffs))
 }
 
 ## B_raw columns are named `B_raw_<task>_<worker>`; flatten in the same order
@@ -268,6 +302,30 @@ for (cnty_ in CONFIG$counties) {
   tild  <- sweep(tild, 2, apply(tild, 2, min), FUN = "-")
 
   rows <- working_data[, which(county == cnty_ & quarter_year == focus_qy)]
+  ## JMP_CF13_RESID_CORES > 1 (parameter-draw driver only): the same per-salon
+  ## solves, run in parallel; each salon's result is unchanged. Default: serial.
+  cf13_resid_cores <- suppressWarnings(as.integer(Sys.getenv("JMP_CF13_RESID_CORES", unset = "1")))
+  if (!is.na(cf13_resid_cores) && cf13_resid_cores > 1L && length(rows) > 1L) {
+    resid_outs <- parallel::mclapply(rows, function(i) {
+      counterfactual_org_outputs(
+        cost_matrix  = tild,
+        alpha        = as.numeric(working_data[i, ..task_mix_cols]),
+        gamma        = working_data$gamma_invert[i],
+        wage_guess   = wage_vec,
+        new_theta    = new_theta,
+        innertol     = innertol,
+        with_s_index = FALSE,
+        with_b       = FALSE,
+        config       = CONFIG
+      )
+    }, mc.cores = cf13_resid_cores, mc.preschedule = FALSE)
+    stopifnot(all(vapply(resid_outs, is.list, logical(1))))
+    for (j in seq_along(rows)) {
+      data.table::set(working_data, rows[j], "q_endog_model", resid_outs[[j]]$q_endog)
+      data.table::set(working_data, rows[j], "c_endog_model", resid_outs[[j]]$c_endog)
+    }
+    next
+  }
   for (i in rows) {
     alpha <- as.numeric(working_data[i, ..task_mix_cols])
     out <- counterfactual_org_outputs(
@@ -334,8 +392,9 @@ working_data[, c("q_endog_model", "c_endog_model",
 
 #### solve counterfactual
 
-# start guess at estimated wages, overridable by warm-starts from prior smoke
-# runs (see compile_warm_start_wages.R).
+# start guess at the estimated wage premiums (skill set 1 = 0), overridable by
+# warm-starts from prior smoke runs (see compile_warm_start_wages.R). All wages
+# here and downstream are relative to skill set 1's baseline parameter wage.
 initial_guess<-guess_setup$initial_guess
 rho<-guess_setup$rho
 warm_table <- read_counterfactual_warm_starts()
@@ -470,6 +529,65 @@ res_wages <- new_counterfactual_wages_grid(
 ## every market cleared in 5D via BBsolve.
 full5d_fallback_log <- list()
 
+## Baseline solver selection (see Tier 1 below). Only "bbsolve" (the default,
+## production path) and "nleqslv" (parameter-draw driver) are accepted.
+cf13_solver <- tolower(Sys.getenv("JMP_CF13_SOLVER", unset = "bbsolve"))
+stopifnot(cf13_solver %in% c("bbsolve", "nleqslv"))
+cf13_solve_cap <- suppressWarnings(as.integer(Sys.getenv("JMP_CF13_SOLVE_FIXEDPOINT_MAX_ITER", unset = "")))
+if (!is.na(cf13_solve_cap)) stopifnot(identical(cf13_solver, "nleqslv"), cf13_solve_cap > 0L)
+## JMP_CF13_SOLVE_TIME_LIMIT_MIN (parameter-draw driver only; unset in
+## production): wall-clock limit in minutes on each county's nleqslv-first
+## baseline solve, capped stage and polish together. Past it, the solve stops
+## at its next residual evaluation and keeps the best point evaluated so far,
+## marked not converged (method "time_limit"); 23b then rejects that county for
+## that draw.
+cf13_time_limit <- suppressWarnings(as.numeric(Sys.getenv("JMP_CF13_SOLVE_TIME_LIMIT_MIN", unset = "")))
+if (!is.na(cf13_time_limit)) stopifnot(identical(cf13_solver, "nleqslv"), cf13_time_limit > 0)
+
+## One baseline solve stage that stops at `deadline`. The limit is signalled as
+## a condition that does not inherit from "error", so the solver's own
+## tryCatch(error = ...) guards let it through and only this handler catches it.
+cf13_timed_solve <- function(start, label, cnty, deadline) {
+  best <- new.env(parent = emptyenv())
+  best$norm <- Inf
+  best$par <- as.numeric(start)
+  best$resid <- rep(NA_real_, length(start))
+  best$n <- 0L
+  timed_fn <- function(wages) {
+    if (Sys.time() > deadline) {
+      stop(structure(class = c("cf13_time_limit", "condition"),
+                     list(message = "13 baseline solve time limit reached", call = NULL)))
+    }
+    r <- solve_wages(wages)
+    best$n <- best$n + 1L
+    nr <- counterfactual_residual_norm(r)
+    if (length(r) == length(start) && is.finite(nr) && nr < best$norm) {
+      best$norm <- nr
+      best$par <- as.numeric(wages)
+      best$resid <- as.numeric(r)
+    }
+    r
+  }
+  tryCatch(
+    counterfactual_solve_wage_market(
+      timed_fn,
+      start,
+      label = label,
+      target_tol = CONFIG$counterfactual_wage_tol,
+      wage_scale = counterfactual_wage_scale(rho[cnty])
+    ),
+    cf13_time_limit = function(cond) {
+      message(sprintf("[%s] stopped at the %g-minute time limit after %d evaluations; best max|r| %.3g.",
+                      label, cf13_time_limit, best$n, best$norm))
+      list(par = best$par, residual = best$norm, residual_lw = NA_real_,
+           residual_components = best$resid, method = "time_limit",
+           termcd = NA_integer_,
+           message = sprintf("stopped at the %g-minute time limit", cf13_time_limit),
+           converged = FALSE, target_tol = CONFIG$counterfactual_wage_tol)
+    }
+  )
+}
+
 for (cnty in CONFIG$counties) {
   for (qy in get_counterfactual_focus_quarter()) {
     print(paste("*******", cnty, qy, "- BBsolve baseline solve"))
@@ -482,14 +600,95 @@ for (cnty in CONFIG$counties) {
 
     ## Tier 1: try to solve the full 5-equation labor-clearing system with
     ## BBsolve (NM=FALSE then NM=TRUE, keep whichever has smaller max-abs).
+    ## JMP_CF13_SOLVER=nleqslv (parameter-draw driver only) instead uses the
+    ## nleqslv-first solver of 14_-17_, which already runs the full-5D retry
+    ## below internally, so Tier 2 is skipped in that mode. Default: unchanged.
+    if (identical(cf13_solver, "nleqslv")) {
+      ## JMP_CF13_SOLVE_FIXEDPOINT_MAX_ITER (parameter-draw driver only): first
+      ## solve with the assignment fixed point capped at that many iterations
+      ## (near the parameter wages a few salons need ~1e5-1e6 SQUAREM
+      ## iterations, so uncapped evaluations there cost up to an hour each),
+      ## then polish from that point at the production cap, so the reported
+      ## root is the uncapped one. Unset: a single uncapped solve.
+      solve_start <- start
+      cf13_deadline <- if (is.na(cf13_time_limit)) NULL else Sys.time() + 60 * cf13_time_limit
+      if (!is.na(cf13_solve_cap)) {
+        cap_full_13 <- CONFIG$counterfactual_fixedpoint_max_iter
+        CONFIG$counterfactual_fixedpoint_max_iter <- cf13_solve_cap
+        t_capped <- system.time(capped_wages <- if (is.na(cf13_time_limit)) {
+          counterfactual_solve_wage_market(
+            solve_wages,
+            start,
+            label = paste("baseline capped", cnty, qy),
+            target_tol = CONFIG$counterfactual_wage_tol,
+            wage_scale = counterfactual_wage_scale(rho[cnty])
+          )
+        } else {
+          cf13_timed_solve(start, paste("baseline capped", cnty, qy), cnty, cf13_deadline)
+        })["elapsed"]
+        CONFIG$counterfactual_fixedpoint_max_iter <- cap_full_13
+        message(sprintf(
+          "[%s %s] capped stage (fixed-point cap %d): residual %.3g, converged %s, %.1f min; polishing at cap %d.",
+          cnty, qy, cf13_solve_cap, capped_wages$residual, capped_wages$converged,
+          t_capped / 60, cap_full_13))
+        solve_start <- capped_wages$par
+      }
+      if (!is.na(cf13_solve_cap) && !is.na(cf13_time_limit) && Sys.time() > cf13_deadline) {
+        ## No polish, so the capped stage's point is not a production-cap root
+        ## even when that stage cleared (its last evaluation can start before
+        ## the deadline and finish after it): report it as not converged, so
+        ## 23b rejects the county-draw like any other time-limit stop.
+        quad_wages <- capped_wages
+        quad_wages$converged <- FALSE
+        quad_wages$method <- "time_limit"
+        quad_wages$message <- sprintf("stopped at the %g-minute time limit before the polish",
+                                      cf13_time_limit)
+        message(sprintf("[%s %s] time limit reached in the capped stage; no polish (not converged).",
+                        cnty, qy))
+      } else {
+      t_polish <- system.time(quad_wages <- if (is.na(cf13_time_limit)) {
+        counterfactual_solve_wage_market(
+          solve_wages,
+          solve_start,
+          label = paste("baseline", cnty, qy),
+          target_tol = CONFIG$counterfactual_wage_tol,
+          wage_scale = counterfactual_wage_scale(rho[cnty])
+        )
+      } else {
+        cf13_timed_solve(solve_start, paste("baseline", cnty, qy), cnty, cf13_deadline)
+      })["elapsed"]
+      message(sprintf("[%s %s] nleqslv-first solve%s: residual %.3g, converged %s, %.1f min.",
+                      cnty, qy, if (is.na(cf13_solve_cap)) "" else " (polish, production cap)",
+                      quad_wages$residual, quad_wages$converged, t_polish / 60))
+      }
+    } else {
     quad_wages <- counterfactual_solve_wage_market_bbsolve(
       solve_wages,
       start,
       label = paste("baseline", cnty, qy),
-      target_tol = CONFIG$counterfactual_wage_tol
+      target_tol = CONFIG$counterfactual_wage_tol,
+      wage_scale = counterfactual_wage_scale(rho[cnty])
     )
+    }
 
-    if (!isTRUE(quad_wages$converged)) {
+    if (!isTRUE(quad_wages$converged) && identical(cf13_solver, "nleqslv")) {
+      full5d_fallback_log[[paste(cnty, qy)]] <- list(
+        county = cnty, quarter_year = qy,
+        strategy = "nleqslv_first_best_effort",
+        method = quad_wages$method,
+        residual_norm = quad_wages$residual,
+        residual_components = quad_wages$residual_components,
+        wages = quad_wages$par,
+        target_labor = as.numeric(
+          total_labor[county == cnty & quarter_year == qy,
+                      .SD, .SDcols = tot_field_names])
+      )
+      warning("[", cnty, " ", qy, "] nleqslv-first baseline solve did not clear ",
+              "target_tol=", signif(CONFIG$counterfactual_wage_tol, 4),
+              "; keeping best attempt (method=", quad_wages$method,
+              ", residual=", signif(quad_wages$residual, 4), ").",
+              call. = FALSE)
+    } else if (!isTRUE(quad_wages$converged)) {
       ## Full-5D fallback. NEVER drops a residual. Tries nleqslv (Broyden/dbldog
       ## and Newton/dbldog) and minimizer-based attempts (L-BFGS-B and
       ## Nelder-Mead on SSR) over all five residuals. Keeps the best result
@@ -507,7 +706,8 @@ for (cnty in CONFIG$counties) {
         solve_wages,
         start_par = quad_wages$par,
         label = paste("baseline", cnty, qy),
-        target_tol = CONFIG$counterfactual_wage_tol
+        target_tol = CONFIG$counterfactual_wage_tol,
+        wage_scale = counterfactual_wage_scale(rho[cnty])
       )
 
       if (counterfactual_better_result(fb_result, quad_wages)) {
@@ -570,8 +770,7 @@ for (cnty in CONFIG$counties) {
       use.names = FALSE
     ))
     if (length(final_wages) != n_worker_types ||
-        any(!is.finite(final_wages)) ||
-        any(final_wages <= 0)) {
+        any(!is.finite(final_wages))) {
       next
     }
     model_tot <- eval_total_labor(final_wages)
@@ -677,8 +876,7 @@ for (cnty in CONFIG$counties) {
       use.names = FALSE
     ))
     if (length(final_wages) != n_worker_types ||
-        any(!is.finite(final_wages)) ||
-        any(final_wages <= 0)) {
+        any(!is.finite(final_wages))) {
       message("[", cnty, " ", qy, "] skipping initial prod panel (bad wages).")
       next
     }

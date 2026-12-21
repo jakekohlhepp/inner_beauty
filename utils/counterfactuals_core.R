@@ -238,12 +238,13 @@ build_counterfactual_initial_guess <- function(working_data, market_parms,
     rho[cnty] <- market_parms[grep(paste0(cnty, ":cust_price$"), names(market_parms))]
     for (qy in quarter_years) {
       idx <- i:(i + n_types - 1)
+      ## Wages are measured relative to skill set 1's wage, which is
+      ## normalized to zero: the base wage level is not estimated and does not
+      ## affect any equilibrium outcome (see counterfactual_wage_coords()).
       initial_guess[idx] <- c(
         0,
         market_parms[grep(paste0(cnty, ":avg_labor:E"), names(market_parms))]
-      ) + market_parms[
-        paste0("avg_labor:factor(county)", cnty, ":factor(quarter_year)", qy)
-      ]
+      )
       lab_wages[idx] <- paste0(cnty, "-", qy, "-", seq_len(n_types))
       i <- i + n_types
     }
@@ -271,9 +272,6 @@ build_counterfactual_tild_theta <- function(working_data, market_parms, rho,
         nrow = config$n_worker_types,
         byrow = FALSE
       )
-      w_mat <- w_mat + market_parms[
-        paste0("avg_labor:factor(county)", cnty, ":factor(quarter_year)", qy)
-      ]
 
       skills <- matrix(
         market_parms[grep(paste0(cnty, ":avg_labor:B"), names(market_parms))],
@@ -410,9 +408,9 @@ counterfactual_lowest_wage_types <- function(initial_wages = NULL,
            nrow(row), ".")
     }
     wages <- as.numeric(row[1L, wage_cols, with = FALSE])
-    if (any(!is.finite(wages)) || any(wages <= 0)) {
+    if (any(!is.finite(wages))) {
       stop("counterfactual_lowest_wage_types: baseline wages for county ",
-           cnty, " at ", focus_quarter, " are not finite positive; re-run ",
+           cnty, " at ", focus_quarter, " are not finite; re-run ",
            "13_counterfactual_prep.R before deriving the target type.")
     }
     out[cnty] <- which.min(wages)
@@ -918,8 +916,53 @@ counterfactual_residual_norm_lw <- function(residual) {
   sum(w * abs(residual))
 }
 
+## ---------------------------------------------------------------------------
+## Wage coordinates for the market-clearing solvers.
+##
+## The model determines wages only up to a common additive constant per
+## market. Every firm's labor shares sum to one, so adding a constant to all
+## wages raises each firm's wage bill by exactly that constant times its labor
+## per customer, and the cost residual (cost_exo, built in
+## 13_counterfactual_prep.R) is defined net of the wage bill. Wages are
+## therefore stored relative to the baseline parameter wage of skill set 1
+## (normalized to zero) and may take either sign.
+##
+## The solvers work in the affine coordinates x = (w - ref) / s, where ref is
+## the solve's starting wage vector and s_k = (ref_k - min(ref)) + wage_scale.
+## Shifting every wage by a constant leaves x unchanged, so each solve is
+## exactly invariant to the normalization. s plays the role the wage level
+## played under log-wage coordinates: a unit step in x moves a wage by its
+## distance above the cheapest skill set plus wage_scale dollars. wage_scale
+## defaults to config$counterfactual_wage_scale; the counterfactual scripts
+## pass 1/|rho|, the price change that moves a customer's utility by one unit.
+## ---------------------------------------------------------------------------
+counterfactual_wage_scale <- function(rho = NULL, config = CONFIG) {
+  default <- solver_value(config, "counterfactual_wage_scale", 25)
+  if (is.null(rho) || length(rho) != 1L || !is.finite(rho) || rho == 0) {
+    return(default)
+  }
+  1 / abs(as.numeric(rho))
+}
+
+counterfactual_wage_coords <- function(ref, wage_scale = NULL, config = CONFIG) {
+  ref <- as.numeric(ref)
+  stopifnot(length(ref) > 0L, all(is.finite(ref)))
+  if (is.null(wage_scale)) {
+    wage_scale <- counterfactual_wage_scale(NULL, config)
+  }
+  wage_scale <- as.numeric(wage_scale)
+  stopifnot(length(wage_scale) == 1L, is.finite(wage_scale), wage_scale > 0)
+  s <- (ref - min(ref)) + wage_scale
+  list(
+    ref = ref,
+    scale = s,
+    to_x = function(w) (as.numeric(w) - ref) / s,
+    to_w = function(x) ref + s * as.numeric(x)
+  )
+}
+
 counterfactual_evaluate_wage_solution <- function(fn, par) {
-  if (is.null(par) || !all(is.finite(par)) || any(par <= 0)) {
+  if (is.null(par) || !all(is.finite(par))) {
     residual <- rep(Inf, CONFIG$n_worker_types)
     return(list(norm = Inf, norm_lw = Inf, residual = residual))
   }
@@ -935,8 +978,7 @@ counterfactual_safe_wage_fn <- function(fn, config = CONFIG) {
   function(wages) {
     if (is.null(wages) ||
         length(wages) != config$n_worker_types ||
-        !all(is.finite(wages)) ||
-        any(wages <= 0)) {
+        !all(is.finite(wages))) {
       return(rep(1e6, config$n_worker_types))
     }
 
@@ -1025,21 +1067,26 @@ counterfactual_preserve_rng <- function() {
 }
 
 counterfactual_multistarts <- function(start, additional_starts = list(),
-                                       config = CONFIG) {
-  start <- pmax(as.numeric(start), config$numeric_floor)
+                                       wage_scale = NULL, config = CONFIG) {
+  start <- as.numeric(start)
+  coords <- counterfactual_wage_coords(start, wage_scale, config)
+  ## A quarter-step either way in solver coordinates (the level-free analogue
+  ## of the old 0.75x / 1.25x wage multiples), plus a fixed dollar tilt.
   starts <- c(
     list(start),
-    list(start * 0.75, start * 1.25),
-    list(pmax(start + c(-5, -2, 0, 2, 5), config$numeric_floor)),
+    list(coords$to_w(rep(-0.25, length(start))),
+         coords$to_w(rep(0.25, length(start)))),
+    list(start + c(-5, -2, 0, 2, 5)),
     additional_starts
   )
 
   unique_starts <- list()
   seen <- character(0)
   for (candidate in starts) {
-    candidate <- pmax(as.numeric(candidate), config$numeric_floor)
+    candidate <- as.numeric(candidate)
     key <- paste(round(candidate, 8), collapse = "|")
-    if (!key %in% seen && length(candidate) == config$n_worker_types) {
+    if (!key %in% seen && length(candidate) == config$n_worker_types &&
+        all(is.finite(candidate))) {
       unique_starts[[length(unique_starts) + 1]] <- candidate
       seen <- c(seen, key)
     }
@@ -1049,12 +1096,13 @@ counterfactual_multistarts <- function(start, additional_starts = list(),
 }
 
 counterfactual_protected_worker_starts <- function(..., target_labor,
+                                                   wage_scale = NULL,
                                                    config = CONFIG) {
   starts <- list(...)
   starts <- starts[!vapply(starts, is.null, logical(1))]
   starts <- lapply(starts, as.numeric)
   starts <- starts[vapply(starts, function(x) {
-    length(x) == config$n_worker_types && all(is.finite(x)) && all(x > 0)
+    length(x) == config$n_worker_types && all(is.finite(x))
   }, logical(1))]
 
   if (length(starts) == 0) {
@@ -1068,8 +1116,12 @@ counterfactual_protected_worker_starts <- function(..., target_labor,
     return(list())
   }
 
+  ## Wage heights are measured from the cheapest skill set (not from zero), so
+  ## the construction does not depend on the wage normalization.
   base <- Reduce(pmax, starts)
-  max_wage <- max(base, na.rm = TRUE)
+  if (is.null(wage_scale)) wage_scale <- counterfactual_wage_scale(NULL, config)
+  min_wage <- min(base, na.rm = TRUE)
+  wage_span <- (max(base, na.rm = TRUE) - min_wage) + wage_scale
   protected_starts <- list()
   for (positive_type in positive_types) {
     for (positive_multiplier in c(0.4, 0.6)) {
@@ -1077,11 +1129,11 @@ counterfactual_protected_worker_starts <- function(..., target_labor,
         candidate <- base
         candidate[positive_type] <- max(
           candidate[positive_type],
-          max_wage * positive_multiplier
+          min_wage + wage_span * positive_multiplier
         )
         candidate[zero_types] <- pmax(
           candidate[zero_types],
-          max_wage * zero_multiplier + seq_along(zero_types) - 1
+          min_wage + wage_span * zero_multiplier + seq_along(zero_types) - 1
         )
         protected_starts[[length(protected_starts) + 1]] <- candidate
       }
@@ -1097,20 +1149,24 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
                                              nleqslv_control = list(),
                                              bb_control = list(),
                                              use_homotopy = TRUE,
+                                             wage_scale = NULL,
                                              config = CONFIG) {
   fn <- counterfactual_safe_wage_fn(fn, config)
+  start <- as.numeric(start)
+  coords <- counterfactual_wage_coords(start, wage_scale, config)
+  solve_x <- function(x) fn(coords$to_w(x))
 
   ## Optional top-level coordinate-descent route. Seed it only from `start` so
   ## auxiliary multistarts cannot displace a stronger primary warm start.
   if (use_homotopy && isTRUE(config$counterfactual_coord_descent_first)) {
-    cd_seed <- pmax(as.numeric(start), config$numeric_floor)
+    cd_seed <- start
     ## First polish the primary seed alone with the standard Broyden controls.
     cd_best <- counterfactual_candidate_result(
       fn, cd_seed, "coord_first_seed",
       if (is.null(label)) "coord_first seed" else paste(label, "coord_first seed"))
     nl <- tryCatch(
       nleqslv::nleqslv(
-        log(cd_seed), function(lw) fn(exp(lw)),
+        coords$to_x(cd_seed), solve_x,
         method = "Broyden", global = "dbldog",
         control = list(xtol = 1e-10, ftol = 1e-8,
                        maxit = config$counterfactual_nleqslv_maxit,
@@ -1118,7 +1174,7 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
       error = function(e) NULL)
     if (!is.null(nl)) {
       nlc <- counterfactual_candidate_result(
-        fn, pmax(exp(nl$x), config$numeric_floor), "coord_first_nleqslv",
+        fn, coords$to_w(nl$x), "coord_first_nleqslv",
         as.character(nl$message), as.integer(nl$termcd))
       if (counterfactual_better_result(nlc, cd_best)) cd_best <- nlc
     }
@@ -1131,8 +1187,8 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
     ## from its lowest-residual candidate.
     cd_result <- tryCatch(
       counterfactual_full_5d_retry(
-        fn = fn, start_par = pmax(cd_best$par, config$numeric_floor),
-        target_tol = target_tol, config = config,
+        fn = fn, start_par = cd_best$par,
+        target_tol = target_tol, wage_scale = wage_scale, config = config,
         label = if (is.null(label)) "coord_first" else paste(label, "coord_first")),
       error = function(e) {
         warning("counterfactual coord_descent_first failed",
@@ -1149,21 +1205,18 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
     ## full_5d_retry itself errored: fall through to the legacy multistart path.
   }
 
-  starts <- counterfactual_multistarts(start, additional_starts, config)
+  starts <- counterfactual_multistarts(start, additional_starts, wage_scale, config)
   best_result <- NULL
-  solve_log_wages <- function(log_wages) {
-    fn(exp(log_wages))
-  }
 
   for (idx in seq_along(starts)) {
-    positive_start <- starts[[idx]]
+    this_start <- starts[[idx]]
     start_label <- if (is.null(label)) {
       paste0("start ", idx)
     } else {
       paste0(label, " start ", idx)
     }
 
-    start_result <- counterfactual_candidate_result(fn, positive_start, "start", start_label)
+    start_result <- counterfactual_candidate_result(fn, this_start, "start", start_label)
     if (counterfactual_better_result(start_result, best_result)) {
       best_result <- start_result
     }
@@ -1182,8 +1235,8 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
 
     nleqslv_result <- tryCatch(
       nleqslv::nleqslv(
-        x = log(positive_start),
-        fn = solve_log_wages,
+        x = coords$to_x(this_start),
+        fn = solve_x,
         method = "Broyden",
         global = "dbldog",
         control = control
@@ -1198,7 +1251,7 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
     if (!is.null(nleqslv_result)) {
       candidate <- counterfactual_candidate_result(
         fn,
-        exp(nleqslv_result$x),
+        coords$to_w(nleqslv_result$x),
         "nleqslv",
         nleqslv_result$message,
         nleqslv_result$termcd
@@ -1215,13 +1268,13 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
 
   if (use_homotopy &&
       (!is.finite(best_result$residual) || best_result$residual > target_tol)) {
-    anchor <- pmax(as.numeric(start), config$numeric_floor)
-    homotopy_start <- pmax(best_result$par, config$numeric_floor)
+    ## Continuation from "stay at the start" (coords$to_x(w) = 0 at w = start)
+    ## to the full labor-clearing system.
+    homotopy_start <- best_result$par
 
     for (lambda in c(0.25, 0.5, 0.75, 1)) {
       homotopy_fn <- function(wages) {
-        safe_wages <- pmax(as.numeric(wages), config$numeric_floor)
-        lambda * fn(safe_wages) + (1 - lambda) * (log(safe_wages) - log(anchor))
+        lambda * fn(wages) + (1 - lambda) * coords$to_x(wages)
       }
       homotopy_result <- counterfactual_solve_wage_market(
         homotopy_fn,
@@ -1232,6 +1285,7 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
         nleqslv_control = nleqslv_control,
         bb_control = bb_control,
         use_homotopy = FALSE,
+        wage_scale = wage_scale,
         config = config
       )
 
@@ -1243,9 +1297,9 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
       )
       if (counterfactual_better_result(true_candidate, best_result)) {
         best_result <- true_candidate
-        homotopy_start <- pmax(true_candidate$par, config$numeric_floor)
+        homotopy_start <- true_candidate$par
       } else {
-        homotopy_start <- pmax(homotopy_result$par, config$numeric_floor)
+        homotopy_start <- homotopy_result$par
       }
 
       if (is.finite(best_result$residual) && best_result$residual <= target_tol) {
@@ -1267,9 +1321,9 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
       bb_control
     )
 
-    bb_start <- log(pmax(best_result$par, config$numeric_floor))
+    bb_start <- coords$to_x(best_result$par)
     bb_result <- tryCatch(
-      BB::BBsolve(bb_start, solve_log_wages, control = bb_control),
+      BB::BBsolve(bb_start, solve_x, control = bb_control),
       error = function(e) {
         warning("BBsolve fallback failed",
                 if (!is.null(label)) paste0(" for ", label), ": ",
@@ -1281,7 +1335,7 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
     if (!is.null(bb_result) &&
         !is.null(bb_result$par) &&
         all(is.finite(bb_result$par))) {
-      bb_par <- pmax(exp(as.numeric(bb_result$par)), config$numeric_floor)
+      bb_par <- coords$to_w(bb_result$par)
       candidate <- counterfactual_candidate_result(
         fn,
         bb_par,
@@ -1295,10 +1349,10 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
   }
 
   if (!is.finite(best_result$residual) || best_result$residual > target_tol) {
-    broyden_start <- log(pmax(best_result$par, config$numeric_floor))
+    broyden_start <- coords$to_x(best_result$par)
     broyden_result <- tryCatch(
       pracma::broyden(
-        solve_log_wages,
+        solve_x,
         broyden_start,
         maxiter = config$counterfactual_broyden_maxit
       ),
@@ -1313,7 +1367,7 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
     if (!is.null(broyden_result) &&
         !is.null(broyden_result$zero) &&
         all(is.finite(broyden_result$zero))) {
-      broyden_par <- pmax(exp(as.numeric(broyden_result$zero)), config$numeric_floor)
+      broyden_par <- coords$to_w(broyden_result$zero)
       candidate <- counterfactual_candidate_result(
         fn,
         broyden_par,
@@ -1334,9 +1388,10 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
     fb_result <- tryCatch(
       counterfactual_full_5d_retry(
         fn          = fn,
-        start_par   = pmax(best_result$par, config$numeric_floor),
+        start_par   = best_result$par,
         label       = fb_label,
         target_tol  = target_tol,
+        wage_scale  = wage_scale,
         config      = config
       ),
       error = function(e) {
@@ -1361,7 +1416,8 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
 #' Mirrors `estimate_wage_parameters_pso` (utils/structural_solver.R) but for
 #' a single (county, quarter) labor-clearing problem rather than a per-county
 #' GMM moment sweep:
-#'   - search runs in log-wage space (wages are levels and must be positive);
+#'   - search runs in the level-free solver coordinates of
+#'     counterfactual_wage_coords() (wages may take either sign);
 #'   - cold-start PSO over [-halfwidth, +halfwidth]^n_worker_types;
 #'   - two Nelder-Mead polishes: one from the PSO best, one from the seed;
 #'   - candidate = lowest of {pso, polish_pso, polish_seed};
@@ -1373,17 +1429,19 @@ counterfactual_solve_wage_market <- function(fn, start, label = NULL,
 #' a drop-in replacement at the `counterfactual_store_wage_solution` boundary.
 counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
                                                  target_tol = CONFIG$counterfactual_wage_tol,
+                                                 wage_scale = NULL,
                                                  config = CONFIG) {
-  start <- pmax(as.numeric(start), config$numeric_floor)
+  start <- as.numeric(start)
+  coords <- counterfactual_wage_coords(start, wage_scale, config)
   d <- length(start)
   failure_penalty <- solver_value(config, "optimizer_failure_penalty", 1e6)
 
   fn_safe <- counterfactual_safe_wage_fn(fn, config)
 
-  objective_ssq <- function(log_w) {
-    if (!all(is.finite(log_w))) return(failure_penalty)
-    w <- exp(log_w)
-    if (!all(is.finite(w)) || any(w <= 0)) return(failure_penalty)
+  objective_ssq <- function(x) {
+    if (!all(is.finite(x))) return(failure_penalty)
+    w <- coords$to_w(x)
+    if (!all(is.finite(w))) return(failure_penalty)
     residual <- tryCatch(as.numeric(fn_safe(w)), error = function(e) NULL)
     if (is.null(residual) || length(residual) != d || any(!is.finite(residual))) {
       return(failure_penalty)
@@ -1391,13 +1449,13 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
     sum(residual^2)
   }
 
-  start_log <- log(start)
-  start_objective <- objective_ssq(start_log)
+  start_x <- coords$to_x(start)
+  start_objective <- objective_ssq(start_x)
 
   n_particles <- solver_value(config, "pso_n_particles", 40L)
   n_iter <- solver_value(config, "pso_n_iter", 100L)
   halfwidth <- solver_value(config, "counterfactual_pso_log_halfwidth", 6)
-  parscale_log <- solver_value(config, "counterfactual_pso_log_parscale", 1)
+  parscale_x <- solver_value(config, "counterfactual_pso_log_parscale", 1)
   w_inertia <- solver_value(config, "pso_w", 0.7)
   c1 <- solver_value(config, "pso_c1", 1.5)
   c2 <- solver_value(config, "pso_c2", 1.5)
@@ -1409,7 +1467,7 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
   lower <- rep(-halfwidth, d); upper <- rep(halfwidth, d)
   pso_label <- if (is.null(label)) "counterfactual" else label
   message(sprintf(
-    "PSO wage solve %s: %d particles x %d iter, log search box +/- %g, cold start.",
+    "PSO wage solve %s: %d particles x %d iter, solver-coordinate box +/- %g, cold start.",
     pso_label, n_particles, n_iter, halfwidth
   ))
 
@@ -1433,7 +1491,7 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
     stats::optim(
       par = pso_res$par, fn = objective_ssq,
       method = polish_method,
-      control = list(parscale = rep(parscale_log, d),
+      control = list(parscale = rep(parscale_x, d),
                      maxit = polish_maxit, reltol = reltol,
                      trace = pso_trace)
     ),
@@ -1446,16 +1504,16 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
 
   polish_seed <- tryCatch(
     stats::optim(
-      par = start_log, fn = objective_ssq,
+      par = start_x, fn = objective_ssq,
       method = polish_method,
-      control = list(parscale = rep(parscale_log, d),
+      control = list(parscale = rep(parscale_x, d),
                      maxit = polish_maxit, reltol = reltol,
                      trace = pso_trace)
     ),
     error = function(e) {
       warning("seed->polish failed", if (!is.null(label)) paste0(" for ", label), ": ",
               conditionMessage(e), call. = FALSE)
-      list(par = start_log, value = start_objective, convergence = -1L)
+      list(par = start_x, value = start_objective, convergence = -1L)
     }
   )
 
@@ -1466,7 +1524,7 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
   )
   cand_values <- vapply(candidates, function(x) x$value, numeric(1))
   best_label <- names(cand_values)[which.min(cand_values)]
-  best_par_log <- candidates[[best_label]]$par
+  best_par_x <- candidates[[best_label]]$par
   best_value <- candidates[[best_label]]$value
 
   message(sprintf(
@@ -1485,13 +1543,12 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
       ", candidate=", signif(best_value, 6),
       call. = FALSE
     )
-    best_par_log <- start_log
+    best_par_x <- start_x
     best_value <- start_objective
     best_label <- "start_revert"
   }
 
-  best_par <- exp(best_par_log)
-  best_par <- pmax(best_par, config$numeric_floor)
+  best_par <- coords$to_w(best_par_x)
   result <- counterfactual_candidate_result(
     fn_safe, best_par,
     method = best_label,
@@ -1526,11 +1583,13 @@ counterfactual_solve_wage_market_pso <- function(fn, start, label = NULL,
 #' at the converged wages).
 counterfactual_solve_wage_market_bbsolve <- function(fn, start, label = NULL,
                                                      target_tol = CONFIG$counterfactual_wage_tol,
+                                                     wage_scale = NULL,
                                                      config = CONFIG) {
-  start <- pmax(as.numeric(start), config$numeric_floor)
+  start <- as.numeric(start)
+  coords <- counterfactual_wage_coords(start, wage_scale, config)
   fn_safe <- counterfactual_safe_wage_fn(fn, config)
-  fn_log <- function(log_wages) as.numeric(fn_safe(exp(log_wages)))
-  start_log <- log(start)
+  fn_x <- function(x) as.numeric(fn_safe(coords$to_w(x)))
+  start_x <- coords$to_x(start)
 
   start_label <- if (is.null(label)) "initial seed" else paste0(label, " initial seed")
   best_result <- counterfactual_candidate_result(fn_safe, start, "start", start_label)
@@ -1538,8 +1597,8 @@ counterfactual_solve_wage_market_bbsolve <- function(fn, start, label = NULL,
   for (use_NM in c(FALSE, TRUE)) {
     res <- tryCatch(
       BB::BBsolve(
-        par = start_log,
-        fn = fn_log,
+        par = start_x,
+        fn = fn_x,
         control = list(
           maxit = config$counterfactual_bbsolve_maxit,
           tol = min(target_tol, 1e-8),
@@ -1563,7 +1622,7 @@ counterfactual_solve_wage_market_bbsolve <- function(fn, start, label = NULL,
     if (!is.null(res) &&
         !is.null(res$par) &&
         all(is.finite(res$par))) {
-      res_par <- pmax(exp(as.numeric(res$par)), config$numeric_floor)
+      res_par <- coords$to_w(res$par)
       cand <- counterfactual_candidate_result(
         fn_safe,
         res_par,
@@ -1589,21 +1648,23 @@ counterfactual_solve_wage_market_bbsolve <- function(fn, start, label = NULL,
 #' Returns the same shape as counterfactual_solve_wage_market_bbsolve.
 counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
                                          target_tol = CONFIG$counterfactual_wage_tol,
+                                         wage_scale = NULL,
                                          config = CONFIG) {
   restore_rng <- counterfactual_preserve_rng()
   on.exit(restore_rng(), add = TRUE)
   fn_safe <- counterfactual_safe_wage_fn(fn, config)
-  start_par <- pmax(as.numeric(start_par), config$numeric_floor)
+  start_par <- as.numeric(start_par)
+  coords <- counterfactual_wage_coords(start_par, wage_scale, config)
   best_result <- counterfactual_candidate_result(
     fn_safe, start_par, "fallback_seed",
     if (is.null(label)) "seed" else paste0(label, " fallback seed")
   )
-  log_start <- log(start_par)
-  fn_log_root <- function(log_w) as.numeric(fn_safe(exp(log_w)))
-  ssr_log     <- function(log_w) sum(fn_log_root(log_w)^2)
+  x_start <- coords$to_x(start_par)
+  fn_x_root <- function(x) as.numeric(fn_safe(coords$to_w(x)))
+  ssr_x     <- function(x) sum(fn_x_root(x)^2)
 
-  take <- function(name, par_log, message = NULL, termcd = NA_integer_) {
-    par_lin <- pmax(exp(as.numeric(par_log)), config$numeric_floor)
+  take <- function(name, par_x, message = NULL, termcd = NA_integer_) {
+    par_lin <- coords$to_w(par_x)
     cand <- counterfactual_candidate_result(fn_safe, par_lin, name, message, termcd)
     if (counterfactual_better_result(cand, best_result)) {
       best_result <<- cand
@@ -1628,8 +1689,8 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
     is.finite(best_result$residual) && best_result$residual <= target_tol
   }
 
-  ## Build the multistart starting set: the seed plus log-Gaussian
-  ## perturbations around it. The "running best" is always prepended fresh at
+  ## Build the multistart starting set: the seed plus Gaussian perturbations
+  ## around it in solver coordinates. The "running best" is always prepended fresh at
   ## the start of each method, so each subsequent method begins from the
   ## cumulative best found so far. This implements feed-forward across
   ## methods: rootfinders refine over each other's basins, and the minimizers
@@ -1638,18 +1699,18 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
   perturb_sd  <- solver_value(config, "counterfactual_fallback_perturb_log_sd", 0.5)
   seed_base   <- counterfactual_stable_seed(label)
   set.seed(seed_base)
-  perturbation_set <- list(log_start)
+  perturbation_set <- list(x_start)
   for (i in seq_len(max(0L, as.integer(n_starts) - 1L))) {
-    perturbation_set[[i + 1L]] <- log_start +
-      stats::rnorm(length(log_start), 0, perturb_sd)
+    perturbation_set[[i + 1L]] <- x_start +
+      stats::rnorm(length(x_start), 0, perturb_sd)
   }
 
   ## Returns the start list for a method: running best (live), then the
   ## perturbations. Deduped so we don't repeat the BBsolve seed when it
   ## happens to coincide with the running best.
   current_starts <- function() {
-    running_best_log <- log(pmax(best_result$par, config$numeric_floor))
-    c(list(running_best_log), perturbation_set)
+    running_best_x <- coords$to_x(best_result$par)
+    c(list(running_best_x), perturbation_set)
   }
 
   run_nleqslv <- function(method, global_method, tag) {
@@ -1663,7 +1724,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
       if (cleared()) return(invisible())
       res <- tryCatch(
         nleqslv::nleqslv(
-          starts[[i]], fn_log_root, method = method, global = global_method,
+          starts[[i]], fn_x_root, method = method, global = global_method,
           control = list(xtol = 1e-12, ftol = 1e-10,
                          maxit = config$counterfactual_nleqslv_maxit,
                          allowSingular = TRUE, cndtol = 1e-14, trace = 0)
@@ -1678,7 +1739,8 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
     }
   }
 
-  ## 0. Coordinate descent over wages. Each step zeros its log-labor residual,
+  ## 0. Coordinate descent over wages (solver coordinates; bracket widths are
+  ## in those units). Each step zeros its log-labor residual,
   ## or minimizes its absolute value when no sign-change bracket exists.
   ## Repeated sweeps use shrinking brackets before later fallback methods run.
   if (!cleared()) {
@@ -1695,7 +1757,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
       "  [%s] === coord_descent phase (n_sweeps=%d, shrinking brackets) ===",
       if (is.null(label)) "fallback" else label, cd_n_sweeps
     ))
-    cur <- log(pmax(best_result$par, config$numeric_floor))
+    cur <- coords$to_x(best_result$par)
     for (sweep_idx in seq_len(cd_n_sweeps)) {
       if (cleared()) break
       hw_k <- cd_widths[sweep_idx]
@@ -1703,7 +1765,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
       for (i in seq_along(cur)) {
         if (cleared()) break
         ri <- function(z) {
-          x <- cur; x[i] <- z; fn_log_root(x)[i]
+          x <- cur; x[i] <- z; fn_x_root(x)[i]
         }
         lo <- cur[i] - hw_k; hi <- cur[i] + hw_k
         f_lo <- tryCatch(ri(lo), error = function(e) NA_real_)
@@ -1778,10 +1840,10 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
     ))
     for (factor_val in c(100, 10, 1, 0.1)) {
       if (cleared()) break
-      center_log <- log(pmax(best_result$par, config$numeric_floor))
+      center_x <- coords$to_x(best_result$par)
       res <- tryCatch(
         minpack.lm::nls.lm(
-          par = center_log, fn = fn_log_root,
+          par = center_x, fn = fn_x_root,
           control = minpack.lm::nls.lm.control(
             maxiter = 500, factor = factor_val,
             ftol = 1e-12, ptol = 1e-12)),
@@ -1808,7 +1870,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
   for (i in seq_along(starts)) {
     if (cleared()) break
     res <- tryCatch(
-      stats::optim(starts[[i]], ssr_log, method = "L-BFGS-B",
+      stats::optim(starts[[i]], ssr_x, method = "L-BFGS-B",
                    control = list(maxit = 5000, factr = 1e7)),
       error = function(e) {
         warning("[", label, "] L-BFGS-B SSR start ", i, " errored: ",
@@ -1830,7 +1892,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
   for (i in seq_along(starts)) {
     if (cleared()) break
     res <- tryCatch(
-      stats::optim(starts[[i]], ssr_log, method = "Nelder-Mead",
+      stats::optim(starts[[i]], ssr_x, method = "Nelder-Mead",
                    control = list(maxit = 20000, reltol = 1e-14)),
       error = function(e) {
         warning("[", label, "] NM SSR start ", i, " errored: ",
@@ -1842,24 +1904,24 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
   }
   if (cleared()) { best_result$converged <- TRUE; best_result$target_tol <- target_tol; return(best_result) }
 
-  ## 6. LHS-dfsane wide-multistart search over log wages, centered on the
+  ## 6. LHS-dfsane wide-multistart search in solver coordinates, centered on the
   ## running best and followed by derivative-free spectral residual solves.
   if (!cleared() && requireNamespace("BB", quietly = TRUE)) {
     lhs_n         <- as.integer(solver_value(config, "counterfactual_lhs_dfsane_n_starts", 8L))
     lhs_halfwidth <- solver_value(config, "counterfactual_lhs_dfsane_halfwidth", 2.5)
     lhs_maxit     <- as.integer(solver_value(config, "counterfactual_lhs_dfsane_maxit", 600L))
     base::message(sprintf(
-      "  [%s] === LHS-dfsane phase (n_starts=%d, halfwidth=%g uniform log-wage) ===",
+      "  [%s] === LHS-dfsane phase (n_starts=%d, halfwidth=%g uniform solver coords) ===",
       if (is.null(label)) "fallback" else label, lhs_n, lhs_halfwidth
     ))
     set.seed(counterfactual_stable_seed(label, 17L))
-    center_log <- log(pmax(best_result$par, config$numeric_floor))
+    center_x <- coords$to_x(best_result$par)
     for (i in seq_len(lhs_n)) {
       if (cleared()) break
-      perturb <- stats::runif(length(center_log), -lhs_halfwidth, lhs_halfwidth)
-      s_par_log <- center_log + perturb
+      perturb <- stats::runif(length(center_x), -lhs_halfwidth, lhs_halfwidth)
+      s_par_x <- center_x + perturb
       res <- tryCatch(
-        BB::dfsane(par = s_par_log, fn = fn_log_root, method = 2,
+        BB::dfsane(par = s_par_x, fn = fn_x_root, method = 2,
                    control = list(maxit = lhs_maxit, tol = 1e-6, M = 10,
                                   noimp = 100, trace = FALSE)),
         error = function(e) {
@@ -1881,7 +1943,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
 
   ## 7. PSO global search on SSR using the in-house `pso_solve` from
   ## structural_solver.R (no external pso package dependency). Box is centered
-  ## on the current best (log space) with a configurable half-width. Last-
+  ## on the current best (solver coordinates) with a configurable half-width. Last-
   ## resort because each fn eval calls solve_wages for every firm in the
   ## market.
   halfwidth   <- solver_value(config, "counterfactual_fallback_pso_halfwidth", 3)
@@ -1892,7 +1954,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
   pso_c2      <- solver_value(config, "pso_c2", 1.5)
   ## Always trace PSO gbest progress in fallback context (every 10 iters)
   pso_trace   <- 1L
-  center      <- log(pmax(best_result$par, config$numeric_floor))
+  center      <- coords$to_x(best_result$par)
   set.seed(counterfactual_stable_seed(label, 31L))
   base::message(sprintf(
     "  [%s] === PSO SSR phase (particles=%d, iters=%d, halfwidth=%g around running best) ===",
@@ -1901,7 +1963,7 @@ counterfactual_full_5d_retry <- function(fn, start_par, label = NULL,
   ))
   res <- tryCatch(
     pso_solve(
-      fn = ssr_log,
+      fn = ssr_x,
       lower = center - halfwidth,
       upper = center + halfwidth,
       seed_particle = center,

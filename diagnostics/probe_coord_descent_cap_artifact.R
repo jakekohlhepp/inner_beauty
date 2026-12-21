@@ -60,7 +60,9 @@ firm_caps <- function(wages, maxiter) {
 }
 
 ## --- coord descent at cap=2e5, saving best each sweep ---
-w1 <- market_parms[paste0("avg_labor:factor(county)",LA,":factor(quarter_year)",QY)]
+## Wages are relative to skill set 1's parameter wage (normalized to 0): the
+## base wage level is not estimated.
+w1 <- 0
 diffs <- market_parms[grep(paste0(LA,":avg_labor:E"),names(market_parms))]
 w <- as.numeric(c(w1, w1+diffs))
 best <- w; best_max <- max(abs(resid_fn(w, 2e5)))

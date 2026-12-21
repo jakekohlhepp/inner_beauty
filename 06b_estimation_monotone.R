@@ -5,8 +5,8 @@
 #' restriction on each county's skill matrix B[task, worker]. The demand-IV
 #' step is replaced by a constrained 2SLS QP that searches all n_w!
 #' permutations of worker types per county and picks the one minimizing the
-#' constrained 2SLS criterion (utils/constrained_demand_iv.R). The wage and
-#' price stages downstream consume the constrained beta unchanged.
+#' constrained 2SLS criterion (utils/constrained_demand_iv.R). The
+#' wage stage downstream consumes the constrained beta unchanged.
 #'
 #' Inputs:
 #'   - mkdata/data/04_estimation_sample.rds
@@ -37,12 +37,6 @@ assert_required_files(estimation_sample_path)
 estimation_sample <- readRDS(estimation_sample_path)
 working_data <- data.table(estimation_sample$working_data)
 estim_matrix <- estimation_sample$estim_matrix
-if (!"min_wage_levels" %in% names(estimation_sample)) {
-  min_wage_levels <- unique(working_data[, .(county, quarter_year, min_wage)])
-} else {
-  min_wage_levels <- data.table(estimation_sample$min_wage_levels)
-}
-stopifnot(uniqueN(min_wage_levels[, .(county, quarter_year)]) == nrow(min_wage_levels))
 
 source("preamble.R")
 ## Re-apply after preamble.R re-sources config.R (which resets CONFIG to env defaults).
@@ -184,7 +178,6 @@ if (isTRUE(CONFIG$skip_structural_optimizer)) {
 estimation_result <- estimate_structural_parameters(
   working_data,
   estim_matrix,
-  min_wage_levels,
   config = CONFIG,
   clust = clust,
   beta = beta,
@@ -215,15 +208,6 @@ if (file.exists(seeit_bb_06b_path)) {
 saveRDS(unname(coef_vect), seeit_bb_06b_path)
 message("Wrote 06b wage starting vector (length ", length(coef_vect), ") to ",
         seeit_bb_06b_path)
-
-print(estimation_result$price_result$result)
-if (estimation_result$price_result$result$convergence != 0) {
-  warning("[06b] L-BFGS-B price step did not converge. Convergence code: ",
-          estimation_result$price_result$result$convergence,
-          "\nMessage: ", estimation_result$price_result$result$message,
-          "\nResults may be unreliable.",
-          call. = FALSE)
-}
 
 saveRDS(
   estimation_result$parameter_table,

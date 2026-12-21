@@ -4,6 +4,12 @@
 ## 13_counterfactual_prep.R can warm-start its labor-clearing solver from
 ## somewhere already close to a market-clearing equilibrium. Re-run this
 ## script whenever a better-clearing wage vector is found.
+##
+## NORMALIZATION: the pipeline does not estimate a base wage level. Wages in
+## 13-21 are measured relative to skill set 1's baseline parameter wage
+## (parameter wages = 0 for skill set 1 plus the estimated premiums), so they
+## can be negative, and a warm start must be in that same normalization, e.g.
+## copied from a current 13_initial_wages.rds.
 
 source("config.R")
 source("utils/counterfactuals_core.R")
@@ -14,22 +20,20 @@ ensure_counterfactual_dirs()
 warm <- data.table(
   county       = c("17031", "36061", "6037"),
   quarter_year = c(2021.2,  2021.2,  2021.2),
-  ## 17031: BBsolve converged, |residual|_max = 1.402e-09.
-  ## 36061: PSO big new best |residual|_max = 0.0976189 (job timed out mid-CRS2_LM).
-  ## 6037:  13_ run (job 52395966) — coord_descent_sweep8_i5_uniroot_hw0.015
-  ##        in the production full-5D fallback ladder, warm-started from the
-  ##        prior v5 coord_descent_extended point. |residual|_max = 0.01839859.
-  ##        Verified live against the current compute_counterfactual_total_labor
-  ##        / market_parms.
-  w1 = c(40.293,  81.9985,  77.02585826265),
-  w2 = c(114.810, 65.7976,  92.9773102427984),
-  w3 = c(109.010, 319.5385, 113.733599763972),
-  w4 = c(52.413,  159.225,  67.9728633798002),
-  w5 = c(93.154,  211.708,  350.959461733367),
+  ## Cleared baseline equilibrium at 2021.2 for the current estimates (06
+  ## vintage of 2026-07-23, worker types as relabeled 2026-07-13), in the
+  ## relative-to-skill-set-1 normalization. Source: the 13_ solve of
+  ## 2026-07-24, all three counties cleared under BBsolve, |residual|_max about
+  ## 1e-08 each.
+  w1 = c(1.229763,   -9.538780,  -1.841191),
+  w2 = c(550.113371, -22.824303, 45.971572),
+  w3 = c(284.634914, 73.896167,  -0.899357),
+  w4 = c(-15.180756, -28.607904, -1.566352),
+  w5 = c(6.402544,   1.058173,   377.555994),
   source = c(
-    "BBsolve, |r|_max=1.402e-09",
-    "PSO big, |r|_max=0.0976189",
-    "13_ coord_descent_sweep8, |r|_max=0.01839859"
+    "13_ BBsolve, |r|_max=1.14e-08",
+    "13_ BBsolve, |r|_max=1.15e-08",
+    "13_ BBsolve, |r|_max=1.63e-08"
   )
 )
 setkey(warm, county, quarter_year)

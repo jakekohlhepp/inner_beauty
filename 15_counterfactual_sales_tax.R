@@ -201,6 +201,7 @@ for (cnty in CONFIG$counties) {
       solve_reloc, start,
       label = paste("sales_tax", "realloc", cnty, qy),
       target_tol = CONFIG$counterfactual_wage_tol,
+      wage_scale = counterfactual_wage_scale(rho[cnty]),
       additional_starts = additional
     )
     counterfactual_store_wage_solution(res_wages, quad_wages, cnty, qy, "realloc")
@@ -225,7 +226,8 @@ for (cnty in CONFIG$counties) {
     protected_starts <- counterfactual_protected_worker_starts(
       realloc_start,
       baseline_start,
-      target_labor = target_labor
+      target_labor = target_labor,
+      wage_scale = counterfactual_wage_scale(rho[cnty])
     )
     warm_reorg <- counterfactual_warm_start_by_sol_type(warm_table, cnty, qy,
                                                         "reorg", n_worker_types)
@@ -241,7 +243,8 @@ for (cnty in CONFIG$counties) {
       solve_wages, primary,
       label = paste("sales_tax", "reorg", cnty, qy),
       additional_starts = additional,
-      target_tol = CONFIG$counterfactual_wage_tol
+      target_tol = CONFIG$counterfactual_wage_tol,
+      wage_scale = counterfactual_wage_scale(rho[cnty])
     )
     counterfactual_store_wage_solution(res_wages, quad_wages, cnty, qy, "reorg")
   }

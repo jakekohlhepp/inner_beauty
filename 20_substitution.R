@@ -1,14 +1,17 @@
 #' =============================================================================
 #' STEP 20: Wage-Shock Substitution Patterns at Equilibrium Wages
 #' =============================================================================
-#' Computes 1% wage-shock substitution elasticities at the cleared baseline
+#' Computes wage-shock substitution patterns at the cleared baseline
 #' equilibrium produced by 13_counterfactual_prep.R, plus expansion-path
-#' figures for representative salons.
+#' figures for representative salons. The shock raises one skill set's hourly
+#' wage by a fixed dollar amount (CONFIG$counterfactual_wage_shock, default
+#' $1): wage levels are not identified, so a percent wage shock is not
+#' defined, while a dollar shock is. Table entries are the change in each
+#' skill set's labor share per shock.
 #'
 #' Why this lives after 13_ (was previously a pre-counterfactual step):
-#'   - The baseline wage state used to be the supply-regression parm
-#'     decomposition `avg_labor:factor(county):factor(quarter_year)` +
-#'     `factor(county):avg_labor:E_raw_k`. That decomposition is *not* a
+#'   - The baseline wage state used to be the parameter decomposition (the
+#'     estimated premiums `factor(county):avg_labor:E_raw_k`). That is *not* a
 #'     labor-market-clearing wage; at it, many firms ended up at a corner
 #'     allocation (degenerate B), so the substitution matrices showed
 #'     mostly-zero ediff entries.
@@ -23,8 +26,8 @@
 #'     equilibrium wages are only solved at the focus quarter.
 #'   - The expansion-path *figures* sweep gamma at firm-specific wages for
 #'     example salons that happen to live in 2018.1 / 2020.1 / 2020.4. For
-#'     those firms we keep the supply-regression parm-decomposition wages
-#'     (no equilibrium available outside the focus quarter).
+#'     those firms we keep the parameter wages (skill set 1 = 0 plus the
+#'     estimated premiums; no equilibrium available outside the focus quarter).
 #'
 #' Inputs:
 #'   - results/data/counterfactuals/13_initial_wages.rds (cleared wages)
@@ -65,8 +68,8 @@ focus_qy       <- get_counterfactual_focus_quarter()
 
 ## ---------------------------------------------------------------------------
 ## tild_theta for the expansion-path figures (gamma-sweep on example salons).
-## Built across all county x quarter cells at the supply-regression
-## parm-decomposition wages, matching pre-equilibrium behavior. Figures
+## Built across all county x quarter cells at the parameter wages (skill set
+## 1 = 0 plus the estimated premiums), matching pre-equilibrium behavior. Figures
 ## reference firms in 2018.1 / 2020.1 / 2020.4 where no cleared equilibrium
 ## is available.
 ## ---------------------------------------------------------------------------
@@ -81,7 +84,6 @@ for (cnty in CONFIG$counties) {
   for (qy in qy_vec) {
     w_mat <- matrix(c(0, market_parms[grep(paste0(cnty, ':avg_labor:E'), names(market_parms))]),
                     ncol = n_task_types, nrow = n_worker_types, byrow = FALSE)
-    w_mat <- w_mat + market_parms[paste0('avg_labor:factor(county)', cnty, ':factor(quarter_year)', qy)]
     tild_theta_parm[[cnty]][[qy]] <- sweep(
       w_mat + (rho[cnty])^(-1) * skills, 2,
       apply(w_mat + (rho[cnty])^(-1) * skills, 2, min)
@@ -157,7 +159,7 @@ get_demands <- function(a1, a2, a3, a4, a5, county, quarter_year, gamma,
 }
 
 ## ---------------------------------------------------------------------------
-## Substitution table: 1% wage shock on each worker type, on focus-quarter
+## Substitution table: dollar wage shock on each worker type, on focus-quarter
 ## firms only, evaluated against cleared equilibrium wages.
 ## ---------------------------------------------------------------------------
 sub_panel <- copy(full_unsmoothed_orig[quarter_year == focus_qy])
@@ -177,8 +179,10 @@ for (idx in seq_len(n_worker_types)) {
 }
 stopifnot(all(!is.na(sub_panel[, c("E_raw_1", "E_raw_2", "E_raw_3", "E_raw_4", "E_raw_5")])))
 
-## Shocked E: rebuild tild_theta_cleared with the w-th row * 1.01 and re-solve.
-shock_factor <- 1.01
+## Shocked E: rebuild tild_theta_cleared with the w-th wage raised by the
+## dollar shock and re-solve.
+wage_shock <- CONFIG$counterfactual_wage_shock
+stopifnot(length(wage_shock) == 1L, is.finite(wage_shock), wage_shock != 0)
 for (w in seq_len(n_worker_types)) {
   for (cnty in CONFIG$counties) {
     cleared_w <- as.numeric(unlist(
@@ -187,7 +191,7 @@ for (w in seq_len(n_worker_types)) {
       use.names = FALSE
     ))
     cleared_w_shocked <- cleared_w
-    cleared_w_shocked[w] <- cleared_w_shocked[w] * shock_factor
+    cleared_w_shocked[w] <- cleared_w_shocked[w] + wage_shock
     w_mat  <- matrix(cleared_w_shocked, ncol = n_task_types, nrow = n_worker_types, byrow = FALSE)
     skills <- matrix(market_parms[grep(paste0(cnty, ':avg_labor:B'), names(market_parms))],
                      ncol = n_task_types, nrow = n_worker_types, byrow = FALSE)

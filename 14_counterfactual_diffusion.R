@@ -202,6 +202,7 @@ for (cnty in CONFIG$counties) {
       solve_reloc, start,
       label = paste("diffusion", "realloc", cnty, qy),
       target_tol = CONFIG$counterfactual_wage_tol,
+      wage_scale = counterfactual_wage_scale(rho[cnty]),
       additional_starts = additional
     )
     counterfactual_store_wage_solution(res_wages, quad_wages, cnty, qy, "realloc")
@@ -233,7 +234,8 @@ for (cnty in CONFIG$counties) {
       solve_wages, primary,
       label = paste("diffusion", "reorg", cnty, qy),
       additional_starts = additional,
-      target_tol = CONFIG$counterfactual_wage_tol
+      target_tol = CONFIG$counterfactual_wage_tol,
+      wage_scale = counterfactual_wage_scale(rho[cnty])
     )
     counterfactual_store_wage_solution(res_wages, quad_wages, cnty, qy, "reorg")
   }

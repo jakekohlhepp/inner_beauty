@@ -216,14 +216,11 @@ main <- function() {
 
   cat("\n========================================================================\n")
   cat("  TABLE 4: Time-varying parameters (quarter-year level shifts)\n")
-  cat("           Demand level (FE), Cost level (FE), Material cost (task mix)\n")
+  cat("           Demand level (FE)\n")
   cat("========================================================================\n")
   tab4 <- merged[!is.na(quarter_year)]
   tab4[, group := fcase(
-    other == "" & demand == TRUE, "Demand Level",
-    other == "" & demand == FALSE, "Cost Level",
-    other == "avg_labor", "Wage Level",
-    grepl("task_mix", other), "Material Cost"
+    other == "" & demand == TRUE, "Demand Level"
   )]
   tab4 <- tab4[!is.na(group)]
   movement <- tab4[, .(

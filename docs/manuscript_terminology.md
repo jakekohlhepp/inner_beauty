@@ -115,7 +115,10 @@ pagination.
   tables "Worker Wages and Skill Parameters for [County] Salons" with wages
   relative to Skill Set 1; Table A3 "Counterfactual Productivity and Wage
   Effects by Worker Skill Set" reports percent changes from the baseline
-  equilibrium.
+  equilibrium in the circulated draft. (Current pipeline: productivity is a
+  percent change, wages are dollar changes in the hourly wage, because the
+  wage level is not estimated and a percent wage change is undefined. The
+  substitution tables likewise use a $1/hour wage shock instead of 1%.)
 - No formal within/between decomposition vocabulary; the contrast is
   "reallocation of labor across firms" vs firms "internally changing" /
   "internal reorganization". Recurrent job framing: "specialized jobs are

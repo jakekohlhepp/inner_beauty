@@ -1,10 +1,13 @@
 #' =============================================================================
 #' STEP 21: Productivity-Weighted Wage-Shock Substitution Patterns
 #' =============================================================================
-#' Companion to 20_: computes 1% wage-shock substitution elasticities on
+#' Companion to 20_: computes wage-shock substitution patterns on
 #' productivity (rowSums of B * skill) rather than headcount, restricted to the
 #' focus quarter and evaluated against cleared equilibrium wages produced by
-#' 13_counterfactual_prep.R.
+#' 13_counterfactual_prep.R. As in 20_, the shock is a fixed dollar increase
+#' in one skill set's hourly wage (CONFIG$counterfactual_wage_shock), because
+#' wage levels are not identified; entries are percent productivity changes
+#' per shock.
 #'
 #' Inputs:
 #'   - results/data/counterfactuals/13_initial_wages.rds (cleared wages)
@@ -172,7 +175,8 @@ for (i in seq_len(nrow(working_data))) {
                                   county, quarter_year, gamma_invert))]
 }
 
-shock_factor <- 1.01
+wage_shock <- CONFIG$counterfactual_wage_shock
+stopifnot(length(wage_shock) == 1L, is.finite(wage_shock), wage_shock != 0)
 for (w in seq_len(n_worker_types)) {
   wage_overrides <- list()
   for (cnty in CONFIG$counties) {
@@ -181,7 +185,7 @@ for (w in seq_len(n_worker_types)) {
                     paste0('w', seq_len(n_worker_types)), with = FALSE],
       use.names = FALSE
     ))
-    cleared_w[w] <- cleared_w[w] * shock_factor
+    cleared_w[w] <- cleared_w[w] + wage_shock
     wage_overrides[[cnty]] <- cleared_w
   }
   tild_theta <- build_tild_cleared(wage_overrides)

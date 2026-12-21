@@ -60,8 +60,7 @@ target_lab_la <- as.numeric(as.matrix(
   ]
 ))
 
-solve_wages_la <- function(log_w) {
-  w <- exp(log_w)
+solve_wages_la <- function(w) {
   cr <- copy(la_template)
   w_mat <- matrix(w, ncol = n_t, nrow = n_w, byrow = FALSE)
   new_tild_theta <- w_mat + (rho[LA])^(-1) * theta_la
@@ -89,13 +88,12 @@ initial_wages <- ctx$initial_wages
 w_la <- as.numeric(unlist(initial_wages[county == LA & quarter_year == QY,
                                          paste0("w", seq_len(n_w)),
                                          with = FALSE]))
-log_w_la <- log(pmax(w_la, 1e-6))
-r_la <- solve_wages_la(log_w_la)
+r_la <- solve_wages_la(w_la)
 cat("LA baseline saved wages:", round(w_la, 3), "\n")
 cat("LA residuals (recomputed): ", paste(sprintf("%+.4e", r_la), collapse="  "), "\n")
 cat("||r||_inf = ", signif(max(abs(r_la)), 4),
     "   ||r||_2 = ", signif(sqrt(sum(r_la^2)), 4), "\n", sep="")
-cat("13 reported best in log: residual=0.62 from PSO_SSR\n")
+cat("13 reported best (legacy run): residual=0.62 from PSO_SSR\n")
 cat("Match within rounding? ", round(max(abs(r_la)), 2) == 0.62, "\n")
 
 ## ---------------------------------------------------------------------------

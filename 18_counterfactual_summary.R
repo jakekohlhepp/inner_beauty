@@ -125,6 +125,19 @@ build_immigration_native_fraction <- function() {
   stopifnot(length(fq) == 1L)
   tl <- tl[quarter_year == fq, ]
   county_target <- as.list(counterfactual_lowest_wage_types())
+  ## Same optional per-county override that 16 honors, so the native-labor
+  ## weights always match the skill set 16 actually shocked. Unset: unchanged.
+  imm_target_override <- Sys.getenv("JMP_IMM_TARGET_OVERRIDE", unset = "")
+  if (nzchar(imm_target_override)) {
+    for (kv in strsplit(imm_target_override, ",")[[1]]) {
+      parts <- strsplit(trimws(kv), "=")[[1]]
+      stopifnot(length(parts) == 2L)
+      cnty_o <- parts[1]; type_o <- as.integer(parts[2])
+      stopifnot(cnty_o %in% names(county_target),
+                type_o >= 1L, type_o <= n_worker_types)
+      county_target[[cnty_o]] <- type_o
+    }
+  }
   message("[18] immigration native-fraction target types: ",
           paste(names(county_target), unlist(county_target), sep = "->",
                 collapse = ", "))
@@ -185,6 +198,7 @@ setcolorder(tot_table,
             c("version", "county",
               "pct_sindex_realloc", "pct_prod_realloc",
               "pct_sindex_reorg",   "pct_prod_reorg"))
+tot_numbers <- copy(tot_table)  # unrounded; saved below under JMP_DATA_ONLY
 cols <- colnames(tot_table)[-c(1, 2)]
 tot_table[, (cols) := lapply(.SD, function(x) as.character(format(round(x, 3), nsmall = 3))),
           .SDcols = cols]
@@ -208,6 +222,10 @@ write_counterfactual_text(
 
 
 ## ===== per-worker-type (Prod. / Wage) change table =====
+## Productivity is a percent change. The wage column is the DOLLAR change in
+## the hourly wage from the baseline equilibrium: wage levels are not
+## identified (only differences across skill sets and across equilibria are),
+## so a percent wage change is not defined.
 wage_changes <- rbindlist(lapply(panels[cf_names], function(p) {
   w <- copy(p$wages)
   w[, version := p$version]
@@ -218,7 +236,7 @@ for (idx in seq_len(n_worker_types)) {
   new_col <- paste0("wage", idx)
   x_col   <- paste0("w", idx, ".x")
   y_col   <- paste0("w", idx, ".y")
-  wage_changes[, (new_col) := (get(x_col) - get(y_col)) / get(y_col)]
+  wage_changes[, (new_col) := get(x_col) - get(y_col)]
 }
 
 prod_changes <- rbindlist(lapply(panels[cf_names], `[[`, "type"))
@@ -233,11 +251,15 @@ for (idx in seq_len(n_worker_types)) {
 
 het_prod <- merge(prod_changes, wage_changes[is.finite(w1.x), ],
                   by = c("county", "sol_type", "version"))
+bytype_numbers <- copy(het_prod)  # unrounded, both sol_types; saved below under JMP_DATA_ONLY
 prod_wage_pairs <- as.vector(rbind(paste0("prod", seq_len(n_worker_types)),
                                    paste0("wage", seq_len(n_worker_types))))
-cols <- prod_wage_pairs
-het_prod[, (cols) := lapply(.SD, function(x) as.character(format(round(x, 3), nsmall = 3))),
-         .SDcols = cols]
+prod_cols <- paste0("prod", seq_len(n_worker_types))
+wage_cols <- paste0("wage", seq_len(n_worker_types))
+het_prod[, (prod_cols) := lapply(.SD, function(x) as.character(format(round(x, 3), nsmall = 3))),
+         .SDcols = prod_cols]
+het_prod[, (wage_cols) := lapply(.SD, function(x) as.character(format(round(x, 2), nsmall = 2))),
+         .SDcols = wage_cols]
 het_prod[, county_name := county_display_name(county)]
 setnames(het_prod, "county_name", "County")
 setnames(het_prod, "version", "Counterfactual")
@@ -246,7 +268,7 @@ het_prod <- het_prod[sol_type == "reorg",
                      c("Counterfactual", "County", prod_wage_pairs),
                      with = FALSE]
 setnames(het_prod, old = prod_wage_pairs,
-         new = rep(c("Prod.", "Wage"), n_worker_types))
+         new = rep(c("Prod.", "Wage (\\$)"), n_worker_types))
 output <- kable(het_prod, "latex", align = "c", booktabs = TRUE,
                 linesep = c(""), escape = F, caption = NA, label = NA)
 header_skill_sets <- setNames(rep(2, n_worker_types),
@@ -258,3 +280,17 @@ write_counterfactual_text(
   type = "tables",
   legacy_filename = "18_bytype_counterfactuals.tex"
 )
+
+## JMP_DATA_ONLY=true (parameter-draw driver): also save the unrounded numbers
+## behind both tables, plus the firm-level levels and the immigration weights.
+if (tolower(Sys.getenv("JMP_DATA_ONLY", unset = "false")) %in% c("true", "1", "yes")) {
+  save_counterfactual_rds(
+    list(
+      tot = tot_numbers,
+      bytype = bytype_numbers,
+      firm_levels = rbindlist(lapply(panels, `[[`, "firm"), fill = TRUE),
+      immigration_native_fraction = immigration_native_fraction
+    ),
+    "18_summary_numbers.rds"
+  )
+}

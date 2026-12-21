@@ -170,19 +170,21 @@ run_scenario <- function(name, target_idx, delta_rule) {
   sol_rl <- counterfactual_solve_wage_market(
     function(w) eval_gap(w, tl, "realloc"), w_base,
     label = paste0("probe-", name, "-realloc"),
-    target_tol = CONFIG$counterfactual_wage_tol)
+    target_tol = CONFIG$counterfactual_wage_tol,
+    wage_scale = counterfactual_wage_scale(rho[LA]))
   cat(sprintf("[%s realloc] converged=%s residual=%.4g\n",
               name, isTRUE(sol_rl$converged), sol_rl$residual))
-  cat("  wage chg:", sprintf("%+.3f", (sol_rl$par - w_base) / w_base), "\n")
+  cat("  wage chg ($/hr):", sprintf("%+.3f", sol_rl$par - w_base), "\n")
 
   sol_rg <- counterfactual_solve_wage_market(
     function(w) eval_gap(w, tl, "reorg"), sol_rl$par,
     label = paste0("probe-", name, "-reorg"),
     additional_starts = list(w_base),
-    target_tol = CONFIG$counterfactual_wage_tol)
+    target_tol = CONFIG$counterfactual_wage_tol,
+    wage_scale = counterfactual_wage_scale(rho[LA]))
   cat(sprintf("[%s reorg] converged=%s residual=%.4g\n",
               name, isTRUE(sol_rg$converged), sol_rg$residual))
-  cat("  wage chg:", sprintf("%+.3f", (sol_rg$par - w_base) / w_base), "\n")
+  cat("  wage chg ($/hr):", sprintf("%+.3f", sol_rg$par - w_base), "\n")
 
   a_rl <- agg(prod_panel(sol_rl$par, "realloc"), nf)
   a_rg <- agg(prod_panel(sol_rg$par, "reorg"),   nf)

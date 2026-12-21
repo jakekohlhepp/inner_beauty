@@ -29,12 +29,6 @@ assert_required_files(estimation_sample_path)
 estimation_sample <- readRDS(estimation_sample_path)
 working_data <- data.table(estimation_sample$working_data)
 estim_matrix <- estimation_sample$estim_matrix
-if (!"min_wage_levels" %in% names(estimation_sample)) {
-  min_wage_levels <- unique(working_data[, .(county, quarter_year, min_wage)])
-} else {
-  min_wage_levels <- data.table(estimation_sample$min_wage_levels)
-}
-stopifnot(uniqueN(min_wage_levels[, .(county, quarter_year)]) == nrow(min_wage_levels))
 
 source("preamble.R")
 estimation_objects <- build_estimation_setup(working_data, estim_matrix, config = CONFIG)
@@ -116,7 +110,6 @@ if (isTRUE(CONFIG$skip_structural_optimizer)) {
 estimation_result <- estimate_structural_parameters(
   working_data,
   estim_matrix,
-  min_wage_levels,
   config = CONFIG,
   clust = clust,
   beta = beta,
@@ -144,14 +137,6 @@ seeit_bb_next_path <- file.path(CONFIG$prep_output_dir, "06_seeit_bb_next.rds")
 saveRDS(unname(coef_vect), seeit_bb_next_path)
 message("Wrote post-run starting vector (length ", length(coef_vect), ") to ",
         seeit_bb_next_path, "; committed seeit_bb.rds left untouched.")
-
-print(estimation_result$price_result$result)
-if (estimation_result$price_result$result$convergence != 0) {
-  warning("L-BFGS-B did not converge. Convergence code: ",
-          estimation_result$price_result$result$convergence,
-          "\nMessage: ", estimation_result$price_result$result$message,
-          "\nResults may be unreliable.")
-}
 
 ensure_directory(file.path("results", "data"))
 saveRDS(estimation_result$parameter_table, file.path("results", "data", "06_parameters.rds"))

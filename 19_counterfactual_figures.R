@@ -963,29 +963,34 @@ wage_fig <- function(wage_table, f, ttl, shock_line, filename,
     sol_type == "realloc", ..wcols_])
   wg <- as.numeric(wage_table[county == "6037" & quarter_year == fq_prod &
     sol_type == "reorg", ..wcols_])
+  ## Dollar change in the hourly wage. Wage levels are not identified (only
+  ## differences across skill sets and equilibria), so the axis labels show
+  ## each skill set's baseline wage relative to the lowest-wage skill set.
   wd <- rbind(
     data.table(type = seq_len(n_wt), scenario = "Reallocation",
-               pct = (wr - wb) / wb),
+               pct = wr - wb),
     data.table(type = seq_len(n_wt), scenario = "Reorganization",
-               pct = (wg - wb) / wb))
-  wd[, type_lab := sprintf("Skill Set %d\n($%.0f)", type, wb[type])]
+               pct = wg - wb))
+  wd[, type_lab := sprintf("Skill Set %d\n(+$%.0f)", type, (wb - min(wb))[type])]
   dp_rl <- f[, weighted.mean(newprice_rl / newprice_b - 1, w0)]
   dp_rg <- f[, weighted.mean(newprice_rg / newprice_b - 1, w0)]
   p <- ggplot(wd, aes(x = type_lab, y = pct, fill = scenario)) +
     geom_hline(yintercept = 0, linewidth = 0.6, color = "grey30") +
     geom_col(position = position_dodge(width = 0.72), width = 0.64) +
-    geom_text(aes(label = scales::percent(pct, accuracy = 0.1),
+    geom_text(aes(label = scales::dollar(pct, accuracy = 0.01),
                   vjust = ifelse(pct < 0, 1.35, -0.5)),
               position = position_dodge(width = 0.72), size = 5.2) +
-    scale_y_continuous(labels = scales::percent_format(accuracy = 1),
+    scale_y_continuous(labels = scales::dollar_format(accuracy = 1),
                        expand = expansion(mult = c(0.18, 0.12))) +
     scen_fill + prod_theme +
-    labs(x = NULL, y = "Wage change from the baseline equilibrium", title = ttl,
+    labs(x = "Skill set (baseline hourly wage above the lowest-wage skill set)",
+         y = "Hourly wage change from the baseline equilibrium ($)", title = ttl,
          subtitle = sprintf(
            "%s\nLabor-weighted price change: %+.1f%% (reallocation), %+.1f%% (reorganization)",
            shock_line, 100 * dp_rl, 100 * dp_rg))
   if (!is.null(shock_type)) {
-    p <- p + annotate("text", x = shock_type, y = min(wd$pct) - 0.022,
+    p <- p + annotate("text", x = shock_type,
+                      y = min(wd$pct) - 0.11 * diff(range(c(0, wd$pct))),
                       label = "immigrant skill set (lowest wage)",
                       size = 6.5, fontface = "bold")
   }

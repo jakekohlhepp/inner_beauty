@@ -32,8 +32,10 @@ market_input_cols <- c(
 la <- copy(working_data[county==LA & quarter_year==QY, ..market_input_cols])
 cat("LA firms at ", QY, ": ", nrow(la), "\n", sep="")
 
-## estimated wage levels (parm_wage_vec), exactly as 13_counterfactual_prep.R
-w1 <- market_parms[paste0("avg_labor:factor(county)", LA, ":factor(quarter_year)", QY)]
+## estimated parameter wages (parm_wage_vec), exactly as 13_counterfactual_prep.R
+## Wages are relative to skill set 1's parameter wage (normalized to 0): the
+## base wage level is not estimated.
+w1 <- 0
 diffs <- market_parms[grep(paste0(LA, ":avg_labor:E"), names(market_parms))]
 wage_vec <- as.numeric(c(w1, w1 + diffs))
 cat("Estimated wages (w1..w", n_w, "): ", paste(sprintf("%.4f", wage_vec), collapse=", "), "\n", sep="")

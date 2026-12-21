@@ -1,18 +1,17 @@
 #' =============================================================================
 #' STEP 08: Display Point Estimates and Moment Fit
 #' =============================================================================
-#' Renders the three estimation-result tables (price/org-cost, wages/skills,
-#' time effects) and the moment-fit summary from the saved point estimates and
-#' any bootstrap replications that are already on disk.
+#' Renders the three estimation-result tables (price sensitivity, wage
+#' premiums/skills, demand time effects) and the moment-fit summary for the
+#' two estimated blocks (demand, labor demand). By default all parameter
+#' standard errors use the same joint Murphy-Topel covariance as step 23a.
 #'
 #' Inputs:
 #'   - mkdata/data/01_keytask.rds
 #'   - results/data/06_parameters.rds
-#'   - results/data/07_first_stage_vcov.rds   (demand 2SLS SEs; from 07_vcov.R)
-#'   - results/data/07_murphy_topel_vcov.rds  (structural SEs; default source)
-#'   - results/data/07_bootstrap.rds  (LEGACY; only read when
-#'       JMP_STRUCTURAL_SE_SOURCE=draws, produced by legacy/07_bootstrap.R;
-#'       optional, falls back to zero SEs if absent)
+#'   - results/data/07_murphy_topel_vcov.rds (default, all parameters)
+#'   - results/data/07_first_stage_vcov.rds and results/data/07_bootstrap.rds
+#'     (legacy JMP_STRUCTURAL_SE_SOURCE=draws only)
 #'   - mkdata/data/04_estimation_sample.rds
 #'   - preamble.R
 #'
@@ -62,17 +61,13 @@ all_results <- merge(all_results, key_task[, c("task", "rep_text_cluster")], by 
 all_results[, county_name := ifelse(county == "17031", "Cook", ifelse(county == "36061", "New York", "Los Angeles"))]
 
 
-### create se
-
-
-# LEGACY: only used when JMP_STRUCTURAL_SE_SOURCE=draws (retired Petrin-Train
-# bootstrap, see legacy/07_bootstrap.R). Absent under the Murphy-Topel default,
-# in which case the draws branch is skipped. first_stage + MT vcov come from 07_vcov.R.
+## The legacy draws option uses standalone 2SLS SEs for demand when available.
+legacy_draws <- identical(CONFIG$structural_se_source, "draws")
 bootstrap_path <- file.path("results", "data", "07_bootstrap.rds")
 first_stage_path <- file.path("results", "data", "07_first_stage_vcov.rds")
 
 all_se <- NULL
-if (file.exists(bootstrap_path)) {
+if (legacy_draws && file.exists(bootstrap_path)) {
   all_bootreps <- data.table(readRDS(bootstrap_path))
   parameter_cols <- names(point_estimates)
 
@@ -92,7 +87,6 @@ if (file.exists(bootstrap_path)) {
   ## rather than dropping them or erroring out. status=="error" reps have no
   ## parameter columns and are always excluded. Set
   ## JMP_BOOTSTRAP_SE_FILTER_TO_OK=true to restore the strict ok-only filter.
-  ## See docs/bootstrap_slurm.md "Post-hoc filtering in 08".
   if ("status" %in% names(all_bootreps)) {
     error_reps <- all_bootreps[!is.na(status) & status == "error"]
     if (nrow(error_reps) > 0L) {
@@ -145,11 +139,27 @@ if (file.exists(bootstrap_path)) {
   )
 }
 
-## Demand-stage SEs are the ANALYTICAL clustered 2SLS SEs in
-## results/data/07_first_stage_vcov.rds (produced by 07_vcov.R; formerly by the
-## retired 07_bootstrap.R). The structural (wage/price) SEs come from the source
-## selected below (Murphy-Topel by default; "draws" only if legacy reps exist).
-if (file.exists(first_stage_path)) {
+if (identical(CONFIG$structural_se_source, "murphy_topel")) {
+  mt_path <- file.path("results", "data", "07_murphy_topel_vcov.rds")
+  if (!file.exists(mt_path)) {
+    stop("Missing ", mt_path, ". Run 07_vcov.R first.")
+  }
+  mt <- readRDS(mt_path)
+  ## Step 07 saves the joint SE vector in step 06 parameter order. Check
+  ## alignment before joining to the display rows, which have been reordered.
+  if (!identical(names(mt$se), names(point_estimates)) ||
+      anyDuplicated(names(mt$se)) || any(!is.finite(mt$se))) {
+    stop("Joint Murphy-Topel SEs must be finite and match the parameters in ",
+         parameters_path, ". Re-run 07_vcov.R.")
+  }
+  all_se <- data.table(parm_name = names(point_estimates),
+                       demand = point_estimates_demand_flag,
+                       se = unname(mt$se))
+  message("08: all parameter SEs = joint Murphy-Topel sandwich (G = ",
+          mt$n_clusters, " clusters, k_total = ", mt$k_total, ").")
+} else if (!legacy_draws) {
+  stop("JMP_STRUCTURAL_SE_SOURCE must be murphy_topel or draws.")
+} else if (file.exists(first_stage_path)) {
   first_stage <- readRDS(first_stage_path)
   if (is.null(all_se)) {
     all_se <- data.table(parm_name = names(point_estimates),
@@ -176,58 +186,10 @@ if (file.exists(first_stage_path)) {
           "analytical first-stage SEs.")
 }
 
-## Structural-SE source switch (JMP_STRUCTURAL_SE_SOURCE): "murphy_topel"
-## (default) replaces the second-stage SEs with the analytical two-step
-## sandwich from 07_vcov.R (docs/murphy_topel_standard_errors.md); "draws"
-## (legacy) keeps the across-rep SD from the retired Petrin-Train replications.
-## Price coordinates that bind their lower bound have NA Murphy-Topel SEs and
-## keep the draw-based SD.
-if (identical(CONFIG$structural_se_source, "murphy_topel")) {
-  mt_path <- file.path("results", "data", "07_murphy_topel_vcov.rds")
-  if (!file.exists(mt_path)) {
-    stop("JMP_STRUCTURAL_SE_SOURCE=murphy_topel but ", mt_path,
-         " not found; run 07_vcov.R first.")
-  }
-  mt <- readRDS(mt_path)
-  if (is.null(all_se)) {
-    all_se <- data.table(parm_name = names(point_estimates),
-                         demand = point_estimates_demand_flag,
-                         se = NA_real_)
-  }
-  ## Merge on the STRUCTURAL-only SE vector (wage + price block). Its names are
-  ## unique, whereas mt$se spans the full system where demand county:quarter FEs
-  ## share names with their price/B twins -- a by-name merge on mt$se would
-  ## double-match those 33 names and drop/duplicate their structural SEs.
-  mt_struct <- if (!is.null(mt$se_structural)) mt$se_structural else mt$se
-  mt_se <- data.table(parm_name = names(mt_struct), mt_se = as.numeric(mt_struct))
-  all_se <- merge(all_se, mt_se, by = "parm_name", all.x = TRUE, sort = FALSE)
-  missing_mt <- all_se[demand == FALSE & is.na(mt_se) &
-                         !parm_name %in% mt$binding_price_coords, parm_name]
-  if (length(missing_mt) > 0L) {
-    stop("07_murphy_topel_vcov.rds is missing SEs for structural parameters: ",
-         paste(head(missing_mt, 10L), collapse = ", "))
-  }
-  both <- all_se[demand == FALSE & !is.na(mt_se) & !is.na(se) & se > 0]
-  if (nrow(both) > 0L) {
-    message("08: max |MT/draws - 1| over ", nrow(both),
-            " structural SEs with both sources: ",
-            signif(max(abs(both$mt_se / both$se - 1)), 3))
-  }
-  all_se[demand == FALSE & !is.na(mt_se), se := mt_se]
-  all_se[, mt_se := NULL]
-  message("08: structural SEs = Murphy-Topel sandwich (G = ", mt$n_clusters,
-          " clusters, k_total = ", mt$k_total, ")",
-          if (length(mt$binding_price_coords) > 0L) {
-            paste0("; bound-binding coords keep the draw-based SD: ",
-                   paste(mt$binding_price_coords, collapse = ", "))
-          } else "", ".")
-}
-
 if (!is.null(all_se)) {
   all_results <- merge(all_results, all_se, by = c("parm_name", "demand"))
   stopifnot(nrow(all_results) == nrow(all_se))
-  ## Parameters without an SE (e.g. bound-binding price coordinates under the
-  ## Murphy-Topel source) print "-" rather than a fabricated number.
+  ## Parameters without an SE print "-" rather than a fabricated number.
   all_results[, se_formatted := "-"]
   all_results[!is.na(se),
               se_formatted := str_replace(as.character(paste0("(", format(round(se, 3), nsmall = 3), ")")), " 0.", ".")]
@@ -236,7 +198,7 @@ if (!is.null(all_se)) {
 } else {
   all_results[, se := "-", ]
 }
-## blanks are county-quarter fixed effects in the cost and quality equations.
+## blanks are county-quarter fixed effects in the quality (demand) equation.
 
 ## format point estimates and se
 # flip sign of rho for display
@@ -251,10 +213,7 @@ setnames(all_results, "county_name", "County")
 ## nice names
 all_results[other_part == "cust_price", nice_name := "Price Sensitivity"]
 all_results[other_part == "org_cost", nice_name := "Reference Org. Cost"]
-all_results[other_part == "avg_labor:", nice_name := "Wage Level"]
-all_results[str_detect(other_part, "task_mix_[0-9]$"), nice_name := paste("Material Cost", rep_text_cluster)]
 all_results[other_part == "" & demand == TRUE, nice_name := "Demand Level"]
-all_results[other_part == "" & demand == FALSE, nice_name := "Cost Level"]
 
 ## order by county, quarter year,task, coefficient than se
 
@@ -286,12 +245,23 @@ for (cnty in unique(all_results$County)) {
 
 }
 
-### table 3: material costs, wage time fixed effect, demand time fixed effect
-output <- all_results[nice_name %in% c("Demand Level", "Wage Level", "Cost Level") | str_detect(nice_name, "Material Cost"), c("nice_name", "County", "quarter_year", "value", "variable")]
-output[is.na(County), County := "All"]
+### table 3: demand time fixed effects (the pricing equation is not estimated,
+### so there are no wage-level, cost-level or material-cost parameters)
+output <- all_results[nice_name %in% "Demand Level", c("nice_name", "County", "quarter_year", "value", "variable")]
 output[, quarter_year := gsub("\\.", "Q", quarter_year)]
 output <- dcast(output, County + nice_name + variable ~ quarter_year, value.var = "value")
-output[is.na(`2018Q1`), `2018Q1` := "-"]
+## The first estimation quarter is the reference period of the demand fixed
+## effects, so it has no parameter: show it as "-" to keep one column per
+## quarter.
+quarter_labels <- gsub("\\.", "Q", as.character(sort(CONFIG$estimation_quarters)))
+for (q_lab in setdiff(quarter_labels, names(output))) {
+  output[, (q_lab) := NA_character_]
+}
+quarter_cols <- intersect(quarter_labels, names(output))
+for (q_lab in quarter_cols) {
+  set(output, which(is.na(output[[q_lab]])), q_lab, "-")
+}
+setcolorder(output, c("County", "nice_name", "variable", quarter_cols))
 setnames(output, "nice_name", "Parameter")
 kable(output[, -"variable"], "latex", align = "c", booktabs = TRUE, linesep = c(""), escape = F, caption = NA, label = NA) %>%
   cat(., file = "results/out/tables/08_time_effects.tex")
@@ -323,9 +293,7 @@ n_wage_coefs <- (CONFIG$n_worker_types - 1L) * length(CONFIG$counties)
 wage_pos <- nrow(beta) + seq_len(n_wage_coefs)
 beta_2_subset <- point_estimates[wage_pos]
 stopifnot(all(grepl(":avg_labor:E_raw_[0-9]+$", names(beta_2_subset))))
-
-## coefficients for last step
-final_coefs <- point_estimates[(nrow(beta) + n_wage_coefs + 1L):length(point_estimates)]
+stopifnot(length(point_estimates) == nrow(beta) + n_wage_coefs)
 
 
 if (get_os() == "windows") {
@@ -350,24 +318,7 @@ colnames(moments_part2) <- c("model_moments", "raw_moments", "moment_name")
 moments_part2[, model_interact := "Labor Demand"]
 
 
-working_data[, wb_2 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_2")] * E_raw_2 * avg_labor]
-working_data[, wb_3 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_3")] * E_raw_3 * avg_labor]
-working_data[, wb_4 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_4")] * E_raw_4 * avg_labor]
-working_data[, wb_5 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_5")] * E_raw_5 * avg_labor]
-working_data[, gamma_invert := get_gammas(beta_2_subset, estim_matrix,
-                                           beta = beta, beta_2_subset = beta_2_subset,
-                                           config = CONFIG, clust = clust)]
-working_data[, p_adj := cust_price - wb_2 - wb_3 - wb_4 - wb_5 - gamma_invert * s_index * avg_labor + mk_piece / beta[paste0("factor(county)", county, ":cust_price"), ]]
-xnam <- as.formula("~avg_labor:factor(county):factor(quarter_year)+factor(quarter_year):factor(county)+factor(quarter_year):(task_mix_2+task_mix_3+task_mix_4+task_mix_5)-1")
-mod_mm_2 <- model.matrix(xnam, data = working_data)
-
-
-
-moments_part3 <- data.table(model_interact = "Price", moment_name = colnames(mod_mm_2),
-                            raw_moments = colMeans(matrix(working_data$p_adj, nrow = nrow(mod_mm_2), ncol = ncol(mod_mm_2), byrow = FALSE) * mod_mm_2),
-                            model_moments = colMeans(matrix(mod_mm_2 %*% final_coefs, nrow = nrow(mod_mm_2), ncol = ncol(mod_mm_2), byrow = FALSE) * mod_mm_2))
-
-moment_mat <- rbind(moments_part1, moments_part2, moments_part3)
+moment_mat <- rbind(moments_part1, moments_part2)
 
 moment_mat[, county := str_extract(moment_name, "(?i)(?<=factor\\(county\\))[0-9]*")]
 moment_mat[, county_name := ifelse(county == "17031", "Chicago", ifelse(county == "36061", "Manhattan", "Los Angeles"))]
@@ -396,11 +347,7 @@ summary_moments <- moment_mat[, .(count = .N, mean_model = mean(model_moments), 
                               by = c("model_interact", "other_part")]
 
 summary_moments[model_interact == "Labor Demand", other_part := "County-Skill Set"]
-summary_moments[model_interact == "Price" & other_part == "", other_part := "County-Quarter"]
 summary_moments[model_interact == "Log Market Share" & other_part == "", other_part := "County-Quarter"]
-summary_moments[model_interact == "Price" & other_part == ":task_mix", other_part := "Quarter-Task Mix"]
-summary_moments[model_interact == "Price" & other_part == "avg_labor:E_raw", other_part := "Labor Demand"]
-summary_moments[model_interact == "Price" & other_part == "avg_labor:", other_part := "County-Quarter-Labor"]
 summary_moments[model_interact == "Log Market Share" & other_part == "dye_instrument", other_part := "County-Dye Instrument"]
 summary_moments[model_interact == "Log Market Share" & other_part == "avg_labor:B_raw", other_part := "County-Task Assignments"]
 stopifnot(nrow(summary_moments[is.na(other_part) | other_part == "", ]) == 0)

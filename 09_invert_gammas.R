@@ -111,6 +111,21 @@ print(paste0("09: excluding ", nrow(excluded_salon_quarters),
 full_unsmoothed <- full_unsmoothed[!excluded_salon_quarters,
                                    on = c("location_id", "quarter_year")]
 
+## Parameter-draw mode (23b_run_draw.R sets JMP_CF_FOCUS_ONLY=true): keep only
+## the counterfactual focus quarter. Steps 13-18 use no other quarter, and each
+## row's gamma inversion is independent of every other row, so the focus rows
+## are identical to a full run. Unset (the default), nothing changes.
+if (tolower(Sys.getenv("JMP_CF_FOCUS_ONLY", unset = "false")) %in% c("true", "1", "yes")) {
+  focus_qy_09 <- if (length(CONFIG$counterfactual_focus_quarters) > 0) {
+    CONFIG$counterfactual_focus_quarters[[1]]
+  } else {
+    max(CONFIG$estimation_quarters)
+  }
+  full_unsmoothed <- full_unsmoothed[quarter_year == focus_qy_09]
+  print(paste0("09: JMP_CF_FOCUS_ONLY: restricted to quarter ", focus_qy_09,
+               " (", nrow(full_unsmoothed), " salon-quarters)"))
+}
+
 ### first construct wage-adjusted skill matrix
 all_results <- readRDS(parameters_path)
 market_parms <- all_results$coefficients
@@ -194,8 +209,13 @@ full_unsmoothed[s_index >= s_bound, gamma_invert := 0]
 
 ### invert gamma for everyone except those with 0 s-index or gamma above the bound
 full_unsmoothed[, to_invert := s_index > 0 & s_index < s_bound]
-start_gamma_found <- 1
-max_gamma_found <- 10000
+## Bisection bracket for gamma. Defaults are the production values; the
+## parameter-draw driver widens them because drawn skills/rho rescale the
+## wage-adjusted skill matrix and with it the gamma that matches each s-index.
+start_gamma_found <- as.numeric(Sys.getenv("JMP_GAMMA_BRACKET_MIN", unset = "1"))
+max_gamma_found <- as.numeric(Sys.getenv("JMP_GAMMA_BRACKET_MAX", unset = "10000"))
+stopifnot(is.finite(start_gamma_found), is.finite(max_gamma_found),
+          start_gamma_found > 0, max_gamma_found > start_gamma_found)
 
 
 
@@ -270,6 +290,12 @@ full_unsmoothed[s_index == 0, gamma_invert := Inf]
 stopifnot(nrow(full_unsmoothed[is.na(gamma_invert)]) == 0)
 
 saveRDS(full_unsmoothed, file.path("results", "data", "09_withgammas.rds"))
+
+## JMP_DATA_ONLY=true (parameter-draw driver): stop after the data product and
+## skip the figures and summary prints below.
+if (tolower(Sys.getenv("JMP_DATA_ONLY", unset = "false")) %in% c("true", "1", "yes")) {
+  quit(save = "no", status = 0)
+}
 
 ### plot the distribution of gamma
 ggplot(full_unsmoothed, aes(x = gamma_invert)) +

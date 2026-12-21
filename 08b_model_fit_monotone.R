@@ -87,9 +87,7 @@ compute_fit <- function(param_path, use_constrained_beta) {
 
   beta_2_subset <- point_estimates[wage_pos]
   stopifnot(all(grepl(":avg_labor:E_raw_[0-9]+$", names(beta_2_subset))))
-  final_coefs <- point_estimates[(nrow(beta_unc) + n_wage_coefs + 1L):length(point_estimates)]
 
-  wd <- copy(working_data0)
 
   moments_part1 <- data.table(
     moment_name = colnames(z_mm_1), model_interact = "Log Market Share",
@@ -103,23 +101,7 @@ compute_fit <- function(param_path, use_constrained_beta) {
   colnames(moments_part2) <- c("model_moments", "raw_moments", "moment_name")
   moments_part2[, model_interact := "Labor Demand"]
 
-  wd[, wb_2 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_2")] * E_raw_2 * avg_labor]
-  wd[, wb_3 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_3")] * E_raw_3 * avg_labor]
-  wd[, wb_4 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_4")] * E_raw_4 * avg_labor]
-  wd[, wb_5 := beta_2_subset[paste0("factor(county)", county, ":avg_labor:E_raw_5")] * E_raw_5 * avg_labor]
-  wd[, gamma_invert := get_gammas(beta_2_subset, estim_matrix,
-                                  beta = beta, beta_2_subset = beta_2_subset,
-                                  config = CONFIG, clust = clust)]
-  wd[, p_adj := cust_price - wb_2 - wb_3 - wb_4 - wb_5 - gamma_invert * s_index * avg_labor +
-       mk_piece / beta[paste0("factor(county)", county, ":cust_price"), ]]
-  xnam <- as.formula("~avg_labor:factor(county):factor(quarter_year)+factor(quarter_year):factor(county)+factor(quarter_year):(task_mix_2+task_mix_3+task_mix_4+task_mix_5)-1")
-  mod_mm_2 <- model.matrix(xnam, data = wd)
-
-  moments_part3 <- data.table(model_interact = "Price", moment_name = colnames(mod_mm_2),
-    raw_moments = colMeans(matrix(wd$p_adj, nrow = nrow(mod_mm_2), ncol = ncol(mod_mm_2), byrow = FALSE) * mod_mm_2),
-    model_moments = colMeans(matrix(mod_mm_2 %*% final_coefs, nrow = nrow(mod_mm_2), ncol = ncol(mod_mm_2), byrow = FALSE) * mod_mm_2))
-
-  moment_mat <- rbind(moments_part1, moments_part2, moments_part3)
+  moment_mat <- rbind(moments_part1, moments_part2)
   moment_mat[, county := str_extract(moment_name, "(?i)(?<=factor\\(county\\))[0-9]*")]
   moment_mat[, quarter_year := str_extract(moment_name, "(?i)(?<=factor\\(quarter_year\\))\\d+\\.*\\d*")]
   moment_mat[, other_part := ""]
@@ -140,11 +122,7 @@ compute_fit <- function(param_path, use_constrained_beta) {
                        r2 = 1 - sum((raw_moments - model_moments)^2) / sum((raw_moments - mean(raw_moments))^2)),
                    by = c("model_interact", "other_part")]
   sm[model_interact == "Labor Demand", other_part := "County-Skill Set"]
-  sm[model_interact == "Price" & other_part == "", other_part := "County-Quarter"]
   sm[model_interact == "Log Market Share" & other_part == "", other_part := "County-Quarter"]
-  sm[model_interact == "Price" & other_part == ":task_mix", other_part := "Quarter-Task Mix"]
-  sm[model_interact == "Price" & other_part == "avg_labor:E_raw", other_part := "Labor Demand"]
-  sm[model_interact == "Price" & other_part == "avg_labor:", other_part := "County-Quarter-Labor"]
   sm[model_interact == "Log Market Share" & other_part == "dye_instrument", other_part := "County-Dye Instrument"]
   sm[model_interact == "Log Market Share" & other_part == "avg_labor:B_raw", other_part := "County-Task Assignments"]
   stopifnot(nrow(sm[is.na(other_part) | other_part == "", ]) == 0)

@@ -73,7 +73,7 @@ la_reorg_make_residual <- function() {
 
   cnty <- "6037"; qy <- 2021.2
   residual_fn <- function(wage_guess) {
-    if (!all(is.finite(wage_guess)) || any(wage_guess <= 0)) {
+    if (!all(is.finite(wage_guess))) {
       return(rep(1e6, n_worker_types))
     }
     counter_res <- copy(working_data[county == cnty & quarter_year == qy, ..market_input_cols])
@@ -116,7 +116,6 @@ save_smoke_result <- function(method, smoke_method, par, starting_wages,
   max_abs <- max(abs(resid))
   resnorm <- sqrt(sum(resid^2))
   result <- c(list(
-    log_par = log(pmax(par, 1e-300)),
     par = par,
     max_abs = max_abs,
     residual_norm = resnorm,

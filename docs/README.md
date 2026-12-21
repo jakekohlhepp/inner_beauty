@@ -10,7 +10,10 @@ project-status logs are intentionally excluded.
 - `prep_data_pipeline.md` - preparation runner and rebuild rules
 - `mk_tasks_cosmo_summary.md` - confidential task-construction stage and its public interface
 - `02_estimation_walkthrough.md` - structural-estimation stages and outputs
-- `murphy_topel_standard_errors.md` - analytical demand and structural standard errors
+- `murphy_topel_standard_errors.md` - joint Murphy-Topel standard errors for
+  demand parameters and wage premiums
+- `parameter_draw_counterfactuals.md` - counterfactual uncertainty from
+  parameter draws (`23a`-`23c`)
 
 ## Data and privacy boundary
 

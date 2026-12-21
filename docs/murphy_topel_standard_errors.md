@@ -7,14 +7,15 @@
 - `results/data/07_first_stage_vcov.rds` - analytical clustered 2SLS
   covariance for the demand block
 - `results/data/07_murphy_topel_vcov.rds` - joint two-step covariance for the
-  demand, wage, and price blocks
+  demand parameters (111) and wage premiums (12)
 - `results/data/07_murphy_topel_jacobian_checkpoint.rds` - restart checkpoint
   for the expensive numerical Jacobian
 
-`08_display_estimates.R` always uses the analytical first-stage covariance for
-reported demand standard errors. The public default
-`JMP_STRUCTURAL_SE_SOURCE=murphy_topel` uses the Murphy-Topel structural
-standard errors for wage and free price coordinates.
+With the default `JMP_STRUCTURAL_SE_SOURCE=murphy_topel`,
+`08_display_estimates.R` reports the joint Murphy-Topel standard errors for all
+123 parameters, demand included. Step `23a_parameter_draws.R` draws from the
+same covariance matrix. The standalone 2SLS covariance is used for demand rows
+only under the legacy `draws` option.
 
 ## Inputs
 
@@ -28,31 +29,34 @@ used to produce `06_parameters.rds`.
 ## Estimating-equation system
 
 For observation `i` and cluster `g = location_id`, the implementation stacks
-three blocks:
+two blocks:
 
 ```
 g1_i(beta)        demand 2SLS score
 g2_i(w; beta)     worker-share / wage moments
-g3_i(p; w, beta)  price-side moments
 ```
 
 The Jacobian is block lower triangular because the demand block does not depend
-on wage or price parameters and the wage block does not depend on price
-parameters:
+on the wage premiums:
 
 ```
-J = [ J11   0    0  ]
-    [ J21  J22   0  ]
-    [ J31  J32  J33 ]
+J = [ J11   0  ]
+    [ J21  J22 ]
 ```
+
+The pricing equation is not estimated (see `02_estimation_walkthrough.md`), so
+there is no price block. `07_vcov.R` stops if `06_parameters.rds` contains any
+structural parameter other than a wage premium.
 
 `assemble_triangular_mt_vcov()` propagates cluster scores through this system.
 The joint covariance is the cluster outer product of the resulting influence
 rows with the CR1 adjustment
 
 ```
-G / (G - 1) * (N - 1) / (N - K_total).
+G / (G - 1) * (N - 1) / (N - K_total),
 ```
+
+with `K_total = 123`.
 
 The saved object also contains a cluster-only version using `G / (G - 1)`.
 
@@ -86,18 +90,6 @@ FOC norm. It stops when the as-used wage Jacobian is numerically singular.
 See `structural_solver_speedups.md` for the estimation-side penalty definition
 and current wage-solver defaults.
 
-## Price block and bounds
-
-The final structural step is a bounded least-squares problem. Free price
-coordinates use the KKT/gradient system implied by the L-BFGS-B objective.
-Coordinates on a lower bound are treated as fixed and receive `NA`
-Murphy-Topel standard errors.
-
-`08_display_estimates.R` replaces structural standard errors only where a
-finite Murphy-Topel value is available. A bound-binding coordinate therefore
-retains a legacy fallback value when one exists; otherwise it is displayed
-without a fabricated standard error.
-
 ## Numerical derivatives
 
 | Environment variable | Default | Role |
@@ -109,8 +101,8 @@ without a fabricated standard error.
 
 `07_vcov.R` disables staged tolerances and solver warm starts in its local
 configuration so derivative columns evaluate the same mapping. It also runs
-faithfulness checks against the production demand, wage-moment, and
-price-adjustment calculations.
+faithfulness checks against the production demand and wage-moment
+calculations.
 
 ## Saved object schema
 
@@ -121,12 +113,11 @@ price-adjustment calculations.
 | `vcov` | full CR1-adjusted joint covariance |
 | `vcov_cluster_only` | covariance with cluster-only adjustment |
 | `se` | full parameter-order standard-error vector |
-| `se_structural` | wage and price standard errors used by the display stage |
+| `se_structural` | the 12 wage-premium standard errors, a subset of `se` |
 | `wage_summary` | estimates, total MT SEs, and first-stage propagation-only SEs |
 | `blocks` | numerical Jacobians and derived block matrices |
 | `wage_penalty` | penalty configuration and active-set diagnostics |
-| `foc` | wage, price, and price-KKT mean diagnostics |
-| `binding_price_coords` | price coordinates held on their bound |
+| `foc` | mean wage-moment diagnostics (`g2_mean`) |
 | `steps` | numerical derivative step sizes |
 | `cluster_variable` | clustering variable, `location_id` |
 | `n_obs`, `n_clusters`, `k_total` | dimensions used by the sandwich |

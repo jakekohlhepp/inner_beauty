@@ -122,15 +122,13 @@ archive/
 !results/data/counterfactuals/16_warm_start_wages_immigration.rds
 !results/data/counterfactuals/17_warm_start_wages_merger.rds
 
-# Paper outputs — curated allowlist (2026-07-24): only the display-estimate,
-# validation, counterfactual-summary, substitution, and skill-unit outputs are
-# published, plus 19's between/within decomposition panels (two per
-# counterfactual). Everything else under results/out — including 08b_/12b_
-# monotone-branch outputs, per-scenario 19 panels, and any smoke_* artifacts —
-# stays local-only.
+# Paper outputs: display estimates, model fit (including appendix Table A7),
+# validation, counterfactuals, substitution, and skill units. Other monotone
+# diagnostics and per-scenario figures are local outputs.
 !results/out/
 !results/out/tables/
 !results/out/tables/08_*.tex
+!results/out/tables/08b_model_fit_monotone.tex
 !results/out/tables/12_*.tex
 !results/out/tables/18_*.tex
 !results/out/tables/20_*.tex

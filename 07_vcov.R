@@ -2,12 +2,14 @@
 #' STEP 07c: Murphy-Topel Standard Errors for the Structural Stage
 #' =============================================================================
 #' Full two-step asymptotic variance (Murphy & Topel 1985; Newey & McFadden
-#' 1994 6) for the wage/price parameters, treating the pipeline as a
+#' 1994 6) for the wage-premium parameters, treating the pipeline as a
 #' block-triangular stacked GMM system clustered at location_id:
 #'
 #'   g1_i(beta)       2SLS normal equations  (111)   -> analytical A, scores
 #'   g2_i(w; beta)    wage moments           (12)    -> objective_gmm rows
-#'   g3_i(p; w,beta)  price moments          (120)   -> (p_adj - M p) * M
+#'
+#' There is no price block: the pricing equation is not estimated (the base
+#' wage level is a normalization), so the system has 123 parameters.
 #'
 #' Per-cluster influence functions are assembled blockwise
 #' (assemble_triangular_mt_vcov in utils/estimation_pipeline.R); the result
@@ -25,7 +27,7 @@
 #'     vcov; this script is the producer, replacing the retired 07_bootstrap.R)
 #'   - results/data/07_murphy_topel_vcov.rds
 #'
-#' Runtime: ~367 cold moment-evaluation passes (central differences over 12
+#' Runtime: ~183 cold moment-evaluation passes (central differences over 12
 #' wage + 78 relevant demand coordinates, 2 evals each, plus base/faithfulness
 #' passes) at ~3-4 min per pass; the Jacobian passes parallelize across
 #' JMP_MT_WORKERS. Submit per repo convention, e.g.:
@@ -73,7 +75,6 @@ mt_config$pl_on <- FALSE
 estimation_sample <- readRDS(estimation_sample_path)
 working_data <- data.table(estimation_sample$working_data)
 estim_matrix <- estimation_sample$estim_matrix
-min_wage_levels <- data.table(estimation_sample$min_wage_levels)
 n_w <- mt_config$n_worker_types
 
 ## ---------------------------------------------------------------------------
@@ -102,8 +103,8 @@ if (file.exists(first_stage_path)) {
 }
 
 ## This script is now the producer of 07_first_stage_vcov.rds (the analytical
-## clustered 2SLS demand vcov), replacing the retired 07_bootstrap.R. 08 reads
-## first_stage$se / cluster_variable / n_clusters for the demand-parameter SEs.
+## clustered 2SLS demand vcov), replacing the retired 07_bootstrap.R. This
+## supplies a standalone comparison and the legacy draws option in step 08.
 ## Field names mirror the legacy bootstrap output for drop-in compatibility.
 first_stage_out <- list(
   beta = beta_hat[colnames(first_stage$vcov), , drop = FALSE],
@@ -121,8 +122,7 @@ saveRDS(first_stage_out, first_stage_path)
 message("Wrote analytical first-stage 2SLS vcov to ", first_stage_path)
 
 ## ---------------------------------------------------------------------------
-## Point estimates from 06 (wage in beta_2 row order; price in file order,
-## which is the fit_price_parameters / lm coefficient order).
+## Point estimates from 06 (wage in beta_2 row order).
 ## ---------------------------------------------------------------------------
 parameters_06 <- as.data.table(readRDS(parameters_06_path))
 demand_06 <- parameters_06[demand == TRUE]
@@ -141,60 +141,36 @@ wage_hat <- setNames(
   wage_names
 )
 
-price_rows <- parameters_06[demand == FALSE & !parm_name %in% wage_names]
-p_hat <- setNames(price_rows$coefficients, price_rows$parm_name)
-stopifnot(length(p_hat) > 0, all(is.finite(p_hat)), all(is.finite(wage_hat)))
-message("Parameters: ", nrow(beta_hat), " demand, ", length(wage_hat),
-        " wage, ", length(p_hat), " price.")
+extra_rows <- parameters_06[demand == FALSE & !parm_name %in% wage_names]
+if (nrow(extra_rows) > 0L) {
+  stop("06_parameters.rds holds ", nrow(extra_rows), " structural parameter(s) ",
+       "beyond the wage premiums (e.g. ", extra_rows$parm_name[1L], "). This ",
+       "pipeline has no price step; re-run 06_estimation.R.")
+}
+stopifnot(all(is.finite(wage_hat)))
+message("Parameters: ", nrow(beta_hat), " demand, ", length(wage_hat), " wage.")
 
 ## ---------------------------------------------------------------------------
 ## Shared evaluation objects.
 ## ---------------------------------------------------------------------------
 rows <- prepare_equilibrium_rows(estim_matrix, mt_config)
-wd <- as.data.frame(working_data)
-task_mix_formula_str <- build_task_mix_sum(mt_config)
-xnam <- as.formula(paste0(
-  "~avg_labor:factor(county):factor(quarter_year) + ",
-  "factor(quarter_year):factor(county) + ",
-  "factor(quarter_year):(", task_mix_formula_str, ") - 1"
-))
-M <- stats::model.matrix(xnam, data = wd)
-stopifnot(nrow(M) == nrow(wd), ncol(M) == length(p_hat))
-rho_lookup <- paste0("factor(county)", wd$county, ":cust_price")
-e_raw_mat <- as.matrix(wd[, paste0("E_raw_", 2:n_w)])
-wb_name_mat <- vapply(
-  2:n_w,
-  function(k) paste0("factor(county)", wd$county, ":avg_labor:E_raw_", k),
-  character(nrow(wd))
-)
 
 solver_state <- get_default_solver_state()
 
-## One equilibrium pass serving both moment blocks: g2 (wage) per-row moments
-## exactly as objective_gmm builds them, and g3 (price) per-row moments
-## (p_adj - M p_hat) * M with p_adj assembled as in add_price_adjustment.
-## g3 is always evaluated at p_hat: its Jacobian in p is the analytic -M'M.
+## One equilibrium pass: g2 (wage) per-row moments exactly as objective_gmm
+## builds them.
 stage2_moment_rows <- function(beta_mat, wage_vec) {
   tild_theta <- build_cost_matrix(wage_vec, beta_mat, mt_config)
-  solved <- solve_worker_rows(
+  model_E <- solve_worker_rows(
     tild_theta, rows, mt_config,
     clust = NULL, state = solver_state,
-    return_full_E = FALSE, return_gamma = TRUE
+    return_full_E = FALSE
   )
   g2 <- build_worker_moment_matrix(
-    solved$E - rows$observed_E, rows$county, mt_config,
+    model_E - rows$observed_E, rows$county, mt_config,
     worker_indices = 2:n_w
   )
-  wb_sum <- rowSums(
-    matrix(wage_vec[wb_name_mat], nrow = nrow(wd)) * e_raw_mat
-  ) * wd$avg_labor
-  ## Org cost carries the same avg_labor scaling as the wage bill (draft
-  ## Eq. 16: a_j gamma_j I_j); must mirror add_price_adjustment exactly or
-  ## the faithfulness stopifnot below fires.
-  p_adj <- wd$cust_price - wb_sum - solved$gamma * wd$s_index * wd$avg_labor +
-    wd$mk_piece / beta_mat[rho_lookup, 1]
-  g3 <- as.numeric(p_adj - M %*% p_hat) * M
-  list(g2 = g2, g3 = g3)
+  list(g2 = g2)
 }
 
 message("Base moment evaluation at the point estimates...")
@@ -209,92 +185,11 @@ g2_ref <- objective_gmm(
   beta_2_subset = wage_hat, config = mt_config, solver_state = solver_state
 )
 stopifnot(max(abs(base$g2 - g2_ref)) < 1e-6)
-padj_ref <- add_price_adjustment(
-  working_data, estim_matrix, beta_hat, wage_hat, wage_hat,
-  config = mt_config, clust = NULL, solver_state = solver_state
-)$p_adj
-## recover p_adj from the stored g3 (g3_ij = resid_i * M_ij, and every row has
-## at least its county-quarter FE column, so rowSums(M^2) > 0)
-resid_full <- rowSums(base$g3 * M) / rowSums(M * M)
-padj_mine <- resid_full + as.numeric(M %*% p_hat)
-padj_dev <- max(abs(padj_mine - padj_ref))
-message("p_adj reconstruction vs add_price_adjustment: max abs dev ", signif(padj_dev, 3))
-stopifnot(padj_dev < 1e-6 * (1 + max(abs(padj_ref))))
 
 ## FOC diagnostics (sample means of the estimating equations).
 g2_mean <- colMeans(base$g2)
-g3_mean <- colMeans(base$g3)
-message("FOC norms: ||mean g2|| = ", signif(sqrt(sum(g2_mean^2)), 4),
-        " (wage moment floor), max|mean g3| = ", signif(max(abs(g3_mean)), 4))
-
-## ---------------------------------------------------------------------------
-## Price-step lower bounds: coordinates of p_hat sitting on their min-wage
-## bound have no interior FOC and are excluded from the p block (NA SE).
-## Reconstructs fit_price_parameters' bound logic; the lm fit also verifies
-## that the saved price-parameter order is the design-matrix column order.
-## ---------------------------------------------------------------------------
-first_try_formula <- as.formula(paste0(
-  "p_adj ~ avg_labor:factor(county):factor(quarter_year) + ",
-  "factor(county):factor(quarter_year) + ",
-  "factor(quarter_year):(", task_mix_formula_str, ") - 1"
-))
-bound_data <- data.table(wd)
-bound_data[, p_adj := padj_ref]
-first_try <- stats::coef(stats::lm(first_try_formula, data = bound_data))
-stopifnot(identical(names(first_try), names(p_hat)))
-
-temp <- data.table(V1 = names(first_try), position = seq_along(first_try))
-temp[, quarter_year := as.numeric(stringr::str_extract(V1, "\\b\\d{4}\\.\\d\\b"))][
-  , county := as.numeric(gsub(
-    "factor\\(county\\)", "",
-    stringr::str_extract(V1, "factor\\(county\\)\\s*(\\d+)")
-  ))]
-temp <- temp[grep("^avg_labor", V1), ]
-temp2 <- data.table(V1 = names(wage_hat), value = wage_hat)
-temp2 <- rbind(
-  temp2,
-  data.table(
-    V1 = unique(stringr::str_replace(names(wage_hat), "E_raw_[0-9]+", "E_raw_1")),
-    value = 0
-  )
-)
-temp2[, county := as.numeric(gsub(
-  "factor\\(county\\)", "",
-  stringr::str_extract(V1, "factor\\(county\\)\\s*(\\d+)")
-))]
-min_wage_bounds <- data.table::copy(min_wage_levels)
-min_wage_bounds[, county := as.numeric(county)]
-temp <- merge(temp2, temp, by = "county", allow.cartesian = TRUE)
-temp <- merge(temp, min_wage_bounds, by = c("county", "quarter_year"), all.x = TRUE)
-stopifnot(nrow(temp[is.na(min_wage)]) == 0)
-temp_bounds <- temp[, .(lb = max(min_wage - value)), by = "position"]
-lower_bound <- rep(-Inf, length(p_hat))
-lower_bound[temp_bounds$position] <- temp_bounds$lb
-
-binding <- which(is.finite(lower_bound) & (p_hat - lower_bound) < 1e-6)
-free_p <- setdiff(seq_along(p_hat), binding)
-if (length(binding) > 0L) {
-  message("Price coordinates ON their lower bound (excluded from the p block, NA SE): ",
-          paste(names(p_hat)[binding], collapse = ", "))
-} else {
-  message("No price coordinates bind their lower bound; full p block retained.")
-}
-
-## Price-block estimating equations: the KKT/gradient system the bounded
-## L-BFGS-B step actually solves, h = [(M'M) gbar3]_free = 0. When a bound
-## binds, gbar3 itself is NOT zero (the binding coordinate's moment leaks into
-## the others through M'M; observed max|mean g3| can be O(1)), so expanding
-## around gbar3_free = 0 would be the wrong system. When nothing binds, h is a
-## fixed nonsingular transform of g3 and the sandwich is exactly invariant
-## (unit-tested in test_murphy_topel.R). Per-row h contributions are
-## C_free g3_i; the Jacobian in p_free is -[(M'M)(M'M)]_{free,free}.
-MtM_full <- crossprod(M)
-C_free <- MtM_full[free_p, , drop = FALSE]
-MtM_h <- (MtM_full %*% MtM_full)[free_p, free_p]
-kkt <- as.numeric(C_free %*% g3_mean)
-message("Price KKT gradient on free coords: max|.| = ", signif(max(abs(kkt)), 4),
-        " vs raw max|mean g3| = ", signif(max(abs(g3_mean)), 4),
-        " (nonzero raw moments are expected when a bound binds)")
+message("FOC norm: ||mean g2|| = ", signif(sqrt(sum(g2_mean^2)), 4),
+        " (wage moment floor)")
 
 ## ---------------------------------------------------------------------------
 ## Numerical Jacobian columns (central differences). beta: only the 78
@@ -331,10 +226,7 @@ jacobian_task <- function(kind, idx, h) {
   }
   plus <- stage2_moment_rows(beta_p, wage_p)
   minus <- stage2_moment_rows(beta_m, wage_m)
-  list(
-    d_g2 = (colSums(plus$g2) - colSums(minus$g2)) / (2 * h),
-    d_g3 = (colSums(plus$g3) - colSums(minus$g3)) / (2 * h)
-  )
+  list(d_g2 = (colSums(plus$g2) - colSums(minus$g2)) / (2 * h))
 }
 
 ## Zero-column spot check: perturbing a demand county-quarter FE must leave
@@ -342,7 +234,7 @@ jacobian_task <- function(kind, idx, h) {
 if (length(beta_irrelevant) > 0L) {
   spot <- jacobian_task("beta", beta_irrelevant[1L],
                         1e-2 * first_stage$se[beta_irrelevant[1L]])
-  spot_max <- max(abs(c(spot$d_g2, spot$d_g3)))
+  spot_max <- max(abs(spot$d_g2))
   message("Zero-column spot check (", rownames(beta_hat)[beta_irrelevant[1L]],
           "): max |dg| = ", signif(spot_max, 3))
   stopifnot(spot_max < 1e-6)
@@ -370,11 +262,9 @@ run_tasks <- function(task_list) {
 if (isTRUE(mt_config$mt_smoke)) {
   message("JMP_MT_SMOKE=true: running one wage and one beta Jacobian column, then exiting.")
   smoke_cols <- run_tasks(list(tasks[[1L]], tasks[[length(wage_hat) + 1L]]))
-  message("  wage col 1: max|d_g2| = ", signif(max(abs(smoke_cols[[1]]$d_g2)), 3),
-          ", max|d_g3| = ", signif(max(abs(smoke_cols[[1]]$d_g3)), 3))
+  message("  wage col 1: max|d_g2| = ", signif(max(abs(smoke_cols[[1]]$d_g2)), 3))
   message("  beta col 1 (", rownames(beta_hat)[beta_relevant[1L]],
-          "): max|d_g2| = ", signif(max(abs(smoke_cols[[2]]$d_g2)), 3),
-          ", max|d_g3| = ", signif(max(abs(smoke_cols[[2]]$d_g3)), 3))
+          "): max|d_g2| = ", signif(max(abs(smoke_cols[[2]]$d_g2)), 3))
   message("Smoke complete; no output written.")
   quit(save = "no", status = 0)
 }
@@ -389,27 +279,20 @@ message("Jacobian columns done in ",
         round(as.numeric(difftime(Sys.time(), jac_t0, units = "mins")), 1), " min.")
 ## Checkpoint the expensive part so a downstream failure (assembly, save)
 ## never costs a recompute; the file is overwritten on each successful run.
-saveRDS(list(tasks = tasks, cols = cols, h_wage = h_wage, h_beta = h_beta,
-             free_p = free_p, binding = binding),
+saveRDS(list(tasks = tasks, cols = cols, h_wage = h_wage, h_beta = h_beta),
         file.path("results", "data", "07_murphy_topel_jacobian_checkpoint.rds"))
 
 n_wage <- length(wage_hat)
 J_2w <- matrix(0, n_wage, n_wage,
                dimnames = list(names(wage_hat), names(wage_hat)))
-J_3w <- matrix(0, length(p_hat), n_wage,
-               dimnames = list(names(p_hat), names(wage_hat)))
 J_2b <- matrix(0, n_wage, nrow(beta_hat),
                dimnames = list(names(wage_hat), rownames(beta_hat)))
-J_3b <- matrix(0, length(p_hat), nrow(beta_hat),
-               dimnames = list(names(p_hat), rownames(beta_hat)))
 for (j in seq_along(tasks)) {
   tk <- tasks[[j]]
   if (tk$kind == "wage") {
     J_2w[, tk$idx] <- cols[[j]]$d_g2
-    J_3w[, tk$idx] <- cols[[j]]$d_g3
   } else {
     J_2b[, tk$idx] <- cols[[j]]$d_g2
-    J_3b[, tk$idx] <- cols[[j]]$d_g3
   }
 }
 ## Rownames of the g2 blocks come from build_worker_moment_matrix's
@@ -426,26 +309,21 @@ if (isTRUE(mt_config$mt_step_check)) {
     tk <- tasks[[j]]
     redo <- jacobian_task(tk$kind, tk$idx, 2 * tk$h)
     ref <- cols[[j]]
-    rel <- max(abs(c(redo$d_g2 - ref$d_g2, redo$d_g3 - ref$d_g3))) /
-      max(abs(c(ref$d_g2, ref$d_g3, 1e-12)))
+    rel <- max(abs(redo$d_g2 - ref$d_g2)) / max(abs(c(ref$d_g2, 1e-12)))
     message("  ", tk$kind, " col ", tk$idx, ": rel disagreement at 2h = ", signif(rel, 3))
   }
 }
 
 ## ---------------------------------------------------------------------------
-## Cluster sums and the sandwich. g2/g3 contributions are demeaned (the wage
+## Cluster sums and the sandwich. g2 contributions are demeaned (the wage
 ## FOC sits at a basin floor, not exactly zero); g1 stays raw so the beta
 ## block reproduces the analytical first stage exactly.
 ## ---------------------------------------------------------------------------
 cl_chr <- as.character(estim_matrix[, "location_id"])
 s2 <- rowsum(sweep(base$g2, 2, g2_mean), cl_chr)
-g3h <- base$g3 %*% t(C_free)
-colnames(g3h) <- names(p_hat)[free_p]
-s3 <- rowsum(sweep(g3h, 2, colMeans(g3h)), cl_chr)
 ord <- rownames(first_stage$scores)
 stopifnot(setequal(rownames(s2), ord))
 s2 <- s2[ord, , drop = FALSE]
-s3 <- s3[ord, , drop = FALSE]
 psi_b <- first_stage$influence
 
 ## ---------------------------------------------------------------------------
@@ -536,20 +414,15 @@ if (!is.finite(kappa_used) || kappa_used > 1e10) {
        "docs/structural_solver_speedups.md.")
 }
 
-J_3w_h <- C_free %*% J_3w
-J_3b_h <- C_free %*% J_3b
-rownames(J_3w_h) <- names(p_hat)[free_p]
-rownames(J_3b_h) <- names(p_hat)[free_p]
-
 n_obs <- first_stage$n_obs
 n_clusters <- first_stage$n_clusters
-k_total <- nrow(beta_hat) + n_wage + length(free_p)
+k_total <- nrow(beta_hat) + n_wage
 adjustment <- (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / (n_obs - k_total))
 adjustment_cluster_only <- n_clusters / (n_clusters - 1)
 
 mt <- assemble_triangular_mt_vcov(
-  psi_b = psi_b, s2 = s2_use, s3 = s3,
-  J_2w = J_2w_use, J_2b = J_2b_use, J_3w = J_3w_h, J_3b = J_3b_h, MtM = MtM_h,
+  psi_b = psi_b, s2 = s2_use,
+  J_2w = J_2w_use, J_2b = J_2b_use,
   adjustment = adjustment
 )
 
@@ -569,22 +442,16 @@ dw_dbeta <- -solve(J_2w_use, J_2b_use)
 prop_wage <- dw_dbeta %*% first_stage$vcov %*% t(dw_dbeta)
 se_wage_prop <- sqrt(pmax(diag(prop_wage), 0))
 
-## Assemble the full named SE vector in parameter_table order; binding price
-## coordinates get NA. NB: demand county:quarter fixed effects share parameter
-## NAMES with their price/B-equation twins (2018.2-2021.2), so the SE vector is
-## assembled POSITIONALLY. A name-keyed assignment (`se_all[name] <- ...`)
-## writes both twins to the first (demand) match and leaves the structural twin
-## NA, which silently drops 33 structural SEs and breaks the 08 MT merge.
+## Full SE vector in parameter_table order (demand block, then wage premiums).
+## Step 08 checks these names against step 06 before joining the reordered
+## display rows. Both blocks use the joint degrees-of-freedom correction,
+## consistent with the covariance used for parameter draws in step 23a.
 n_beta <- nrow(beta_hat)
-se_all <- setNames(rep(NA_real_, n_beta + n_wage + length(p_hat)),
-                   c(rownames(beta_hat), names(wage_hat), names(p_hat)))
-se_all[seq_len(n_beta)] <- mt$se[seq_len(n_beta)]
-se_all[n_beta + seq_len(n_wage)] <- mt$se[n_beta + seq_len(n_wage)]
-se_all[n_beta + n_wage + free_p] <- mt$se[n_beta + n_wage + seq_along(free_p)]
+se_all <- setNames(mt$se[seq_len(n_beta + n_wage)],
+                   c(rownames(beta_hat), names(wage_hat)))
 
-## Structural-only SE vector (wage + price block). Its names are unique -- no
-## demand twins -- so 08 merges on this to avoid the name collision above.
-se_structural <- se_all[n_beta + seq_len(n_wage + length(p_hat))]
+## Structural-only SE vector (wage premiums).
+se_structural <- se_all[n_beta + seq_len(n_wage)]
 
 wage_summary <- data.table(
   parm_name = names(wage_hat),
@@ -605,13 +472,11 @@ saveRDS(list(
   se = se_all,
   se_structural = se_structural,
   wage_summary = wage_summary,
-  blocks = list(J_2w = J_2w, J_2b = J_2b, J_3w = J_3w, J_3b = J_3b,
+  blocks = list(J_2w = J_2w, J_2b = J_2b,
                 J_2w_use = J_2w_use, J_2b_use = J_2b_use,
-                C_free = C_free, MtM_h = MtM_h, MtM_full = MtM_full,
                 dw_dbeta = dw_dbeta),
   wage_penalty = wage_penalty_record,
-  foc = list(g2_mean = g2_mean, g3_mean = g3_mean, price_kkt = kkt),
-  binding_price_coords = names(p_hat)[binding],
+  foc = list(g2_mean = g2_mean),
   steps = list(h_wage = h_wage, h_beta = h_beta),
   cluster_variable = "location_id",
   n_obs = n_obs,

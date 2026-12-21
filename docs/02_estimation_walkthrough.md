@@ -4,8 +4,8 @@
 
 `06_estimation.R` estimates the active structural specification on the sample
 created by `04_estimation_sample.R`. The stage combines an analytical demand
-estimate, nonlinear wage/assignment estimation, and a bounded price-side
-regression.
+estimate and nonlinear wage/assignment estimation. There is no price-side
+regression (see "No price regression" below).
 
 ## Inputs and outputs
 
@@ -17,7 +17,8 @@ Inputs:
 
 Outputs:
 
-- `results/data/06_parameters.rds` - demand, wage, and price coefficients
+- `results/data/06_parameters.rds` - demand coefficients and wage premiums
+  (123 rows)
 - `CONFIG$prep_output_dir/06_seeit_bb_next.rds` - post-run wage vector for
   optional manual promotion on a future run
 
@@ -27,9 +28,8 @@ The script never overwrites the committed `seeit_bb.rds` input.
 
 ### 1. Load and validate the estimation artifact
 
-The saved object supplies `working_data`, `estim_matrix`, and normally
-`min_wage_levels`. The script verifies that county-quarter minimum-wage rows
-are unique.
+The saved object supplies `working_data` and `estim_matrix`. It also carries
+`min_wage_levels`, which estimation no longer reads.
 
 ### 2. Estimate the demand block
 
@@ -61,22 +61,48 @@ Hessian-guided checks, county multistarts, repeated PSO, and optional joint
 multistarts. The current defaults and exactness constraints are documented in
 `structural_solver_speedups.md`.
 
-### 5. Fit the price-side block
+### 5. Save the parameter table
 
-Using the accepted wage coefficients, the pipeline recovers gamma and fits the
-remaining price-side coefficients with bounded L-BFGS-B. Minimum-wage-derived
-lower bounds are applied where required.
-
-### 6. Save the parameter table
-
-The saved table marks demand rows with `demand = TRUE` and structural
-wage/price rows with `demand = FALSE`. `07_vcov.R` and the downstream
+The saved table has 123 rows: 111 demand parameters (`demand = TRUE`) and 12
+wage premiums (`demand = FALSE`), four premiums relative to skill set 1 in each
+of three counties. `07_vcov.R` and the downstream
 display, inversion, validation, and counterfactual stages consume this file.
+
+## No price regression
+
+Estimation stops after the wage-premium block. Earlier versions ran a third
+step, a bounded regression of markup-adjusted price on labor per customer,
+county-quarter fixed effects and task mix, which recovered a base wage level
+for each county-quarter plus cost shifters. That step was removed:
+
+- The base wage level is a normalization for everything downstream. Each
+  firm's labor shares sum to one, so a higher base wage raises its wage bill
+  and lowers its backed-out non-labor cost (`cost_exo` in
+  `13_counterfactual_prep.R`) by the same amount. Equilibrium organizations,
+  prices, market shares, S-index and productivity are unchanged, and
+  equilibrium wages shift one-for-one.
+- The pricing equation identified the level only weakly, and the bounded
+  solve had convergence problems.
+
+Consequences for the rest of the pipeline:
+
+- Wages are measured relative to skill set 1, whose parameter wage is zero.
+  They can be negative.
+- The counterfactual wage solver works in coordinates that do not change when
+  every wage shifts by a constant (`counterfactual_wage_coords()` in
+  `utils/counterfactuals_core.R`).
+- Wage effects are reported as dollar changes (18, 19), and the substitution
+  tables use a dollar wage shock (`CONFIG$counterfactual_wage_shock`, 20 and
+  21). Percent wage changes are not defined without a level.
+
+`build_estimation_setup()` still runs an auxiliary OLS of adjusted price on the
+supply design. Only its row names are used, to name and order the wage-premium
+parameters.
 
 ## Failure semantics
 
-Nonzero wage-solver or L-BFGS-B convergence codes generate warnings rather than
-an automatic stop. A production run must review those warnings and the saved
+A nonzero wage-solver convergence code generates a warning rather than an
+automatic stop. A production run must review those warnings and the saved
 diagnostics before treating `06_parameters.rds` as final.
 
 Reproducibility also depends on the committed starting vector matching the

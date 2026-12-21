@@ -20,9 +20,8 @@ init <- ctx$initial_wages
 
 ## --- Pass-1-only: recompute cost_exo from scratch (mirrors smoke_13_single_pass_only.R) ---
 all_results <- read_counterfactual_parameters(CFG)
-parm_supply <- all_results[demand==FALSE & !grepl("E_raw_[0-9]$", parm_name), ]$coefficients
-parm_names_s <- all_results[demand==FALSE & !grepl("E_raw_[0-9]$", parm_name), ]$parm_name
-names(parm_supply) <- parm_names_s
+## The pricing equation is not estimated: cost_exo nets out only the
+## wage-premium bill and the organization cost (see 13_counterfactual_prep.R).
 wd_p1 <- copy(wd_prod)
 ## wb_k = wage-bill term using E_raw and the avg_labor:E_raw_k coef
 for (k in 2:n_w) {
@@ -32,14 +31,8 @@ for (k in 2:n_w) {
 wb_cols <- paste0("wb_", 2:n_w)
 wb_total <- Reduce("+", lapply(wb_cols, function(col) wd_p1[[col]]))
 wd_p1[, org_cost := ifelse(is.finite(gamma_invert), gamma_invert*s_index*avg_labor, 0)]
-xnam_s <- as.formula(paste0(
-  "~avg_labor:factor(county):factor(quarter_year)+factor(quarter_year):factor(county)+",
-  "factor(quarter_year):(", build_task_mix_sum(CFG), ")-1"))
-mm_2 <- model.matrix(xnam_s, data = wd_p1)
-mm_2[, -grep("^avg_labor:", colnames(mm_2))] <- 0
-parm_supply_v <- mm_2 %*% parm_supply
 wd_p1[, cost_exo := cust_price - wb_total - org_cost +
-        mk_piece / market_parms[paste0("factor(county)",county,":cust_price")] - parm_supply_v]
+        mk_piece / market_parms[paste0("factor(county)",county,":cust_price")]]
 
 ## --- per-firm C count at the saved baseline wages, both residual sets ---
 summarize <- function(label, working_data, init_wages) {

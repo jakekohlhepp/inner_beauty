@@ -14,12 +14,6 @@ source("preamble.R")
 estimation_sample <- readRDS(file.path(CONFIG$prep_output_dir, "04_estimation_sample.rds"))
 working_data <- data.table(estimation_sample$working_data)
 estim_matrix <- estimation_sample$estim_matrix
-if ("min_wage_levels" %in% names(estimation_sample)) {
-  min_wage_levels <- data.table(estimation_sample$min_wage_levels)
-} else {
-  min_wage_levels <- unique(working_data[, .(county, quarter_year, min_wage)])
-}
-
 point_parameters <- readRDS("results/data/06_parameters.rds")
 
 n_obs <- nrow(working_data)
@@ -32,7 +26,7 @@ cat("is_uniform_weights():", is_uniform_weights(weights), "\n")
 
 t0 <- Sys.time()
 result <- estimate_structural_parameters(
-  working_data, estim_matrix, min_wage_levels,
+  working_data, estim_matrix,
   config = CONFIG,
   weights = weights,
   starting_parameters = point_parameters,
@@ -52,7 +46,6 @@ if (!is.null(result$wage_result$county_results)) {
     cat("  county", cnty, "nleqslv termcd:", tc, "\n")
   }
 }
-cat("price_result$result$convergence:", result$price_result$result$convergence, "\n")
 
 cat("\n=== comparison: uniform-weights run vs 06_parameters.rds ===\n")
 six  <- as.data.table(point_parameters)

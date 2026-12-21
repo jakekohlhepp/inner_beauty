@@ -93,7 +93,7 @@ flowchart TD
 
     params --> disp[08_display_estimates.R]
     esample_out --> disp
-    fsout --> disp
+    fsout -. legacy draws only .-> disp
     mtout --> disp
     disp --> disptabs[results/out/tables/08_*.tex]
 

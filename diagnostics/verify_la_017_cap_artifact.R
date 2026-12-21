@@ -65,18 +65,20 @@ firm_caps <- function(wages, maxiter) {
 }
 
 ## --- coord descent mirroring production: starts from 13 warm start, shrinking
-## cd_widths starting at 2.0 in log space, innertol=1e-10, cap=1e6. ---
+## cd_widths starting at 2.0 in solver coordinates (counterfactual_wage_coords),
+## innertol=1e-10, cap=1e6. ---
 ws_tab <- as.data.table(readRDS(counterfactual_data_path("13_warm_start_wages.rds", base)))
 w <- as.numeric(unlist(ws_tab[county==LA, paste0("w",seq_len(n_w)), with=FALSE]))
 cat("Start wages (13_warm_start LA): ", paste(sprintf("%.3f",w),collapse=","), "\n", sep="")
 best <- w; best_max <- max(abs(resid_fn(w, 1e6)))
 cat(sprintf("start max|r|=%.5g\n", best_max))
 cd_widths <- c(2.0, 1.0, 0.5, 0.25, 0.12, 0.06)   # 6 sweeps is enough to hit 0.017 if it's there
-cur <- log(pmax(best, base$numeric_floor))
+coords <- counterfactual_wage_coords(best, counterfactual_wage_scale(rho[LA]), base)
+cur <- coords$to_x(best)
 for (s in seq_along(cd_widths)) {
   hw_k <- cd_widths[s]
   for (i in seq_len(n_w)) {
-    ri <- function(z){ x<-cur; x[i]<-z; resid_fn(exp(x),1e6)[i] }
+    ri <- function(z){ x<-cur; x[i]<-z; resid_fn(coords$to_w(x),1e6)[i] }
     lo <- cur[i]-hw_k; hi <- cur[i]+hw_k
     flo <- tryCatch(ri(lo),error=function(e)NA); fhi <- tryCatch(ri(hi),error=function(e)NA)
     if (is.finite(flo) && is.finite(fhi) && sign(flo)!=sign(fhi)) {
@@ -84,7 +86,7 @@ for (s in seq_along(cd_widths)) {
       cur[i] <- sol
     }
   }
-  curw <- exp(cur); mr <- max(abs(resid_fn(curw,1e6)))
+  curw <- coords$to_w(cur); mr <- max(abs(resid_fn(curw,1e6)))
   if (mr < best_max) { best <- curw; best_max <- mr }
   cat(sprintf("sweep %d (hw=%.3g): max|r|=%.6g (best=%.6g)\n", s, hw_k, mr, best_max))
   saveRDS(list(best_wages=best, best_max_1e6=best_max, sweep=s), SAVE)

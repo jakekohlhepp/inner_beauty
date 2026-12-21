@@ -219,29 +219,21 @@ cluster_vcov_2sls <- function(x, z, y, beta, cluster,
   out
 }
 
-#' Murphy-Topel sandwich for the triangular three-stage system
-#' (beta -> wage -> price); see docs/murphy_topel_standard_errors.md.
+#' Murphy-Topel sandwich for the triangular two-stage system
+#' (beta -> wage); see docs/murphy_topel_standard_errors.md.
 #'
 #' Solves the block-triangular joint-GMM influence functions per cluster g:
 #'   psi_b,g = A^{-1} s1_g                      (passed in as psi_b rows)
 #'   psi_w,g = -J_2w^{-1} (s2_g + J_2b psi_b,g)
-#'   psi_p,g = (MtM)^{-1} (s3_g + J_3b psi_b,g + J_3w psi_w,g)
-#' and returns V = adjustment * crossprod(cbind(psi_b, psi_w, psi_p)).
+#' and returns V = adjustment * crossprod(cbind(psi_b, psi_w)).
 #' All score matrices are per-cluster SUMS (G rows, aligned rownames);
-#' Jacobian blocks are derivatives of the SUMMED moments. MtM = M'M is the
-#' NEGATIVE of the price-moment Jacobian in p (g3 is linear in p).
-assemble_triangular_mt_vcov <- function(psi_b, s2, s3,
-                                        J_2w, J_2b, J_3w, J_3b, MtM,
-                                        adjustment = 1,
-                                        tolerance = sqrt(.Machine$double.eps)) {
+#' Jacobian blocks are derivatives of the SUMMED moments.
+assemble_triangular_mt_vcov <- function(psi_b, s2, J_2w, J_2b,
+                                        adjustment = 1) {
   stopifnot(
     identical(rownames(psi_b), rownames(s2)),
-    identical(rownames(psi_b), rownames(s3)),
     ncol(s2) == nrow(J_2w), ncol(s2) == ncol(J_2w),
-    nrow(J_2b) == ncol(s2), ncol(J_2b) == ncol(psi_b),
-    nrow(J_3w) == ncol(s3), ncol(J_3w) == ncol(s2),
-    nrow(J_3b) == ncol(s3), ncol(J_3b) == ncol(psi_b),
-    nrow(MtM) == ncol(s3), ncol(MtM) == ncol(s3)
+    nrow(J_2b) == ncol(s2), ncol(J_2b) == ncol(psi_b)
   )
 
   ## psi_w,g' = -(s2_g + J_2b psi_b,g)' (J_2w^{-1})'
@@ -249,12 +241,7 @@ assemble_triangular_mt_vcov <- function(psi_b, s2, s3,
   psi_w <- -t(solve(J_2w, t(rhs_w)))
   colnames(psi_w) <- colnames(s2)
 
-  rhs_p <- s3 + psi_b %*% t(J_3b) + psi_w %*% t(J_3w)
-  psi_p <- t(rank_aware_solve(MtM, t(rhs_p), tolerance = tolerance,
-                              context = "Murphy-Topel price block"))
-  colnames(psi_p) <- colnames(s3)
-
-  psi <- cbind(psi_b, psi_w, psi_p)
+  psi <- cbind(psi_b, psi_w)
   vcov <- adjustment * crossprod(psi)
   vcov <- (vcov + t(vcov)) / 2
   list(
@@ -395,8 +382,8 @@ build_estimation_setup_rank_aware <- function(working_data, estim_matrix,
   ## matrix B[task, worker]. Replaces the unconstrained 2SLS beta with the
   ## constrained QP solution, searching all n_w! permutations of worker types
   ## per county and picking the one that minimizes the constrained 2SLS
-  ## criterion. The wage / price stages downstream consume this constrained
-  ## beta unchanged (they do not optimize over beta).
+  ## criterion. The wage stage downstream consumes this constrained beta
+  ## unchanged (it does not optimize over beta).
   monotone_fit <- NULL
   monotone_mode <- if (is.null(config$skill_monotone_orientation)) "none" else config$skill_monotone_orientation
   if (identical(monotone_mode, "workers_rows")) {
@@ -417,6 +404,9 @@ build_estimation_setup_rank_aware <- function(working_data, estim_matrix,
     stop("Unsupported config$skill_monotone_orientation: ", monotone_mode)
   }
 
+  ## Auxiliary OLS of markup-adjusted price on the supply design. It is NOT an
+  ## estimation step: only its row names are used downstream, to name and
+  ## order the wage-premium parameters (":avg_labor:E_raw_k").
   p_adj <- estim_matrix[, "cust_price"]
   for (cnty in config$counties) {
     price_idx <- grep(paste0(cnty, ":cust_price"), rownames(beta))
@@ -528,187 +518,12 @@ extract_wage_start <- function(parameters, config = CONFIG) {
   beta_2_subset
 }
 
-add_price_adjustment <- function(working_data, estim_matrix, beta, wage_coefs,
-                                 beta_2_subset, config = CONFIG, clust = NULL,
-                                 solver_state = NULL) {
-  data <- data.table::copy(data.table::as.data.table(working_data))
-
-  for (i in 2:config$n_worker_types) {
-    col_name <- paste0("wb_", i)
-    e_raw_col <- paste0("E_raw_", i)
-    data[, (col_name) := wage_coefs[paste0(
-      "factor(county)", county, ":avg_labor:", e_raw_col
-    )] * get(e_raw_col) * avg_labor]
-  }
-
-  data[, gamma_invert := get_gammas(
-    wage_coefs,
-    estim_matrix,
-    beta = beta,
-    beta_2_subset = beta_2_subset,
-    config = config,
-    clust = clust,
-    solver_state = solver_state
-  )]
-
-  wb_cols <- paste0("wb_", 2:config$n_worker_types)
-  wb_sum <- Reduce("+", lapply(wb_cols, function(col) data[[col]]))
-  data[, p_adj := cust_price - wb_sum - gamma_invert * s_index * avg_labor +
-         mk_piece / beta[paste0("factor(county)", county, ":cust_price"), ]]
-
-  data
-}
-
-fit_price_parameters <- function(working_data, estim_matrix, beta, wage_coefs,
-                                 beta_2_subset, min_wage_levels, config = CONFIG,
-                                 clust = NULL, weights = NULL,
-                                 solver_state = NULL) {
-  data <- add_price_adjustment(
-    working_data,
-    estim_matrix,
-    beta,
-    wage_coefs,
-    beta_2_subset,
-    config,
-    clust,
-    solver_state
-  )
-  weights <- normalize_moment_weights(weights, nrow(data))
-  if (!is.null(weights)) {
-    data[, .jmp_weight := weights]
-  }
-
-  task_mix_formula_str <- build_task_mix_sum(config)
-  first_try_formula <- as.formula(paste0(
-    "p_adj ~ avg_labor:factor(county):factor(quarter_year) + ",
-    "factor(county):factor(quarter_year) + ",
-    "factor(quarter_year):(", task_mix_formula_str, ") - 1"
-  ))
-  first_try_fit <- if (is.null(weights)) {
-    stats::lm(first_try_formula, data = data)
-  } else {
-    stats::lm(first_try_formula, data = data, weights = data$.jmp_weight)
-  }
-  first_try <- stats::coef(first_try_fit)
-
-  temp <- data.table::data.table(V1 = names(first_try), position = seq_along(first_try))
-  temp[, quarter_year := as.numeric(stringr::str_extract(V1, "\\b\\d{4}\\.\\d\\b"))][
-    , county := as.numeric(gsub(
-      "factor\\(county\\)",
-      "",
-      stringr::str_extract(V1, "factor\\(county\\)\\s*(\\d+)")
-    ))]
-  temp <- temp[grep("^avg_labor", V1), ]
-
-  temp2 <- data.table::data.table(V1 = names(wage_coefs), value = wage_coefs)
-  temp2 <- rbind(
-    temp2,
-    data.table::data.table(
-      V1 = unique(stringr::str_replace(names(wage_coefs), "E_raw_[0-9]+", "E_raw_1")),
-      value = 0
-    )
-  )
-  temp2[, county := as.numeric(gsub(
-    "factor\\(county\\)",
-    "",
-    stringr::str_extract(V1, "factor\\(county\\)\\s*(\\d+)")
-  ))]
-
-  min_wage_bounds <- data.table::copy(data.table::as.data.table(min_wage_levels))
-  min_wage_bounds[, county := as.numeric(county)]
-  temp <- merge(temp2, temp, by = "county", allow.cartesian = TRUE)
-  temp <- merge(temp, min_wage_bounds, by = c("county", "quarter_year"), all.x = TRUE)
-  stopifnot(nrow(temp[is.na(min_wage)]) == 0)
-
-  temp_bounds <- temp[, .(lb = max(min_wage - value)), by = "position"]
-  lower_bound <- rep(-Inf, length(first_try))
-  lower_bound[temp_bounds$position] <- temp_bounds$lb
-
-  starting_final_reg <- lower_bound + 10
-  starting_final_reg[is.infinite(starting_final_reg)] <- 0
-
-  xnam <- as.formula(paste0(
-    "~avg_labor:factor(county):factor(quarter_year) + ",
-    "factor(quarter_year):factor(county) + ",
-    "factor(quarter_year):(", task_mix_formula_str, ") - 1"
-  ))
-  mod_mm_2 <- stats::model.matrix(xnam, data = data)
-
-  obj_final_reg <- function(x) {
-    residual_moments <- matrix(
-      data$p_adj - mod_mm_2 %*% x,
-      nrow = nrow(mod_mm_2),
-      ncol = ncol(mod_mm_2),
-      byrow = FALSE
-    ) * mod_mm_2
-    sum(weighted_col_means(residual_moments, weights)^2)
-  }
-
-  ## Exact-solution fast path: when every lower bound is slack, the moment
-  ## system weighted_col_means((p_adj - M x) * M) = 0 is exactly the
-  ## (weighted) OLS normal equations, so solve it in closed form and keep it
-  ## if it is feasible. Only a genuinely bound-constrained problem falls
-  ## through to the bounded L-BFGS-B search below. (On the current sample the
-  ## unconstrained OLS violates ~19 of the 36 min-wage bounds, so the solver
-  ## path still runs there; the fast path covers reweighted/bootstrap samples
-  ## and future data where the bounds turn out slack.)
-  w_sqrt <- if (is.null(weights)) NULL else sqrt(weights)
-  ols_x <- if (is.null(w_sqrt)) mod_mm_2 else mod_mm_2 * w_sqrt
-  ols_y <- if (is.null(w_sqrt)) data$p_adj else data$p_adj * w_sqrt
-  ols_coef <- tryCatch(
-    as.numeric(rank_aware_ols(ols_x, ols_y, context = "price stage OLS fast path")),
-    error = function(e) {
-      warning("price stage OLS fast path failed (", conditionMessage(e),
-              "); using bounded L-BFGS-B.", call. = FALSE)
-      NULL
-    }
-  )
-  ols_feasible <- !is.null(ols_coef) && all(is.finite(ols_coef)) &&
-    all(ols_coef >= lower_bound)
-
-  if (ols_feasible) {
-    final_reg <- list(
-      par = ols_coef,
-      value = obj_final_reg(ols_coef),
-      counts = c(`function` = 1L, gradient = NA_integer_),
-      convergence = 0L,
-      message = "exact OLS solution (all lower bounds slack)"
-    )
-    message("fit_price_parameters: unconstrained OLS satisfies every lower ",
-            "bound; using the exact solution (moment objective ",
-            signif(final_reg$value, 3), ").")
-  } else {
-    if (!is.null(ols_coef)) {
-      n_violated <- sum(is.finite(lower_bound) & ols_coef < lower_bound)
-      message("fit_price_parameters: unconstrained OLS violates ", n_violated,
-              " lower bound(s); falling back to bounded L-BFGS-B.")
-    }
-    final_reg <- stats::optim(
-      starting_final_reg,
-      obj_final_reg,
-      lower = lower_bound,
-      upper = rep(Inf, length(starting_final_reg)),
-      method = "L-BFGS-B",
-      control = list(
-        maxit = solver_value(config, "price_optimizer_maxit", 1000000L),
-        trace = solver_value(config, "price_optimizer_trace", 3L),
-        factr = config$obj_tol / .Machine$double.eps
-      )
-    )
-  }
-  coef_vect2 <- final_reg$par
-  names(coef_vect2) <- names(first_try)
-
-  list(
-    coefficients = coef_vect2,
-    result = final_reg,
-    working_data = data,
-    lower_bound = lower_bound,
-    starting_values = starting_final_reg
-  )
-}
-
-estimate_structural_parameters <- function(working_data, estim_matrix, min_wage_levels,
+## Two-step estimator: demand 2SLS (beta), then the wage premiums from the
+## labor-demand moments. There is no price step: the pricing equation only
+## recovers the base wage level and cost shifters, and the level is a
+## normalization for every downstream object (the counterfactual cost
+## residual absorbs it one-for-one), so it is not estimated.
+estimate_structural_parameters <- function(working_data, estim_matrix,
                                            config = CONFIG, clust = NULL,
                                            weights = NULL, starting_parameters = NULL,
                                            beta = NULL, beta_2_subset = NULL,
@@ -751,40 +566,13 @@ estimate_structural_parameters <- function(working_data, estim_matrix, min_wage_
   wage_coefs <- wage_result$par
   names(wage_coefs) <- names(beta_2_subset)
 
-  # The wage solver writes a finite last_moment_norm into solver_state. If that
-  # is left in place, get_solver_tolerances() flips fit_price_parameters'
-  # get_gammas() calls onto coarse tolerances, making gamma_invert (and hence
-  # the L-BFGS-B objective) depend on the wage trajectory rather than only on
-  # (wage_coefs, beta, data). Reset to Inf so the price step always uses fine
-  # tolerances; warm-start gamma/E hints in the cache stay valid.
-  if (!is.null(solver_state)) {
-    solver_state$last_moment_norm <- Inf
-  }
-  default_state <- get_default_solver_state()
-  if (!is.null(default_state)) {
-    default_state$last_moment_norm <- Inf
-  }
-
-  price_result <- fit_price_parameters(
-    working_data,
-    estim_matrix,
-    beta,
-    wage_coefs,
-    beta_2_subset,
-    min_wage_levels,
-    config = config,
-    clust = clust,
-    weights = moment_weights,
-    solver_state = solver_state
-  )
-
-  coefficients <- c(as.numeric(beta), wage_coefs, price_result$coefficients)
+  coefficients <- c(as.numeric(beta), wage_coefs)
   parameter_table <- data.table::data.table(
     demand = c(
       rep(TRUE, length(rownames(beta))),
-      rep(FALSE, length(c(wage_coefs, price_result$coefficients)))
+      rep(FALSE, length(wage_coefs))
     ),
-    parm_name = c(rownames(beta), names(wage_coefs), names(price_result$coefficients)),
+    parm_name = c(rownames(beta), names(wage_coefs)),
     coefficients = coefficients
   )
 
@@ -793,9 +581,7 @@ estimate_structural_parameters <- function(working_data, estim_matrix, min_wage_
     beta = beta,
     beta_2_subset = beta_2_subset,
     wage_coefficients = wage_coefs,
-    price_coefficients = price_result$coefficients,
-    wage_result = wage_result,
-    price_result = price_result
+    wage_result = wage_result
   )
 }
 

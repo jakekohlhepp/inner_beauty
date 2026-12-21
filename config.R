@@ -327,9 +327,20 @@ CONFIG <- list(
   structural_bound_guard_tol = as.numeric(Sys.getenv("JMP_STRUCTURAL_BOUND_GUARD_TOL", unset = "1e-10")),
   optimizer_failure_penalty = as.numeric(Sys.getenv("JMP_OPTIMIZER_FAILURE_PENALTY", unset = "1e6")),
   county_optimizer_rounds = as.integer(Sys.getenv("JMP_COUNTY_OPTIMIZER_ROUNDS", unset = "1")),
-  price_optimizer_maxit = as.integer(Sys.getenv("JMP_PRICE_OPTIMIZER_MAXIT", unset = "1000000")),
-  price_optimizer_trace = as.integer(Sys.getenv("JMP_PRICE_OPTIMIZER_TRACE", unset = "3")),
   counterfactual_wage_tol = as.numeric(Sys.getenv("JMP_COUNTERFACTUAL_WAGE_TOL", unset = "0.01")),
+  ## Wages are identified only up to a common additive constant per market (the
+  ## base wage level is not estimated), so nothing downstream may depend on
+  ## the level. Two dollar-denominated settings replace the level:
+  ##   - counterfactual_wage_scale: fallback unit (dollars per hour) of the
+  ##     wage-market solver coordinates when a caller does not pass 1/|rho|
+  ##     (see counterfactual_wage_coords() in utils/counterfactuals_core.R).
+  ##     The log-named solver settings below (pso_log_halfwidth,
+  ##     fallback_perturb_log_sd, ...) are in those coordinates.
+  ##   - counterfactual_wage_shock: size, in dollars per hour, of the wage
+  ##     shock behind the substitution tables in 20 and 21 (replaces the
+  ##     former 1%-of-the-wage shock).
+  counterfactual_wage_scale = as.numeric(Sys.getenv("JMP_COUNTERFACTUAL_WAGE_SCALE", unset = "25")),
+  counterfactual_wage_shock = as.numeric(Sys.getenv("JMP_COUNTERFACTUAL_WAGE_SHOCK", unset = "1")),
   ## Tier-2 fallback for a rank-deficient labor-clearing system. It fixes one
   ## wage, drops one residual, and solves the reduced system. Explicit county
   ## choices override the coordinates selected from the Jacobian null spaces.
@@ -428,8 +439,8 @@ CONFIG <- list(
   # ---------------------------------------------------------------------------
   # Murphy-Topel structural standard errors (07_vcov.R)
   # ---------------------------------------------------------------------------
-  # Structural SE source: Murphy-Topel or SD across first-stage draws. Demand
-  # rows always use analytical clustered 2SLS standard errors.
+  # Step 08 uses joint Murphy-Topel SEs for all parameters by default.
+  # The legacy draws option uses standalone 2SLS SEs for demand when available.
   structural_se_source = tolower(Sys.getenv("JMP_STRUCTURAL_SE_SOURCE", unset = "murphy_topel")),
   # Workers for the numerical Jacobian columns (mclapply forks; serial default).
   mt_workers = as.integer(Sys.getenv("JMP_MT_WORKERS", unset = "1")),
